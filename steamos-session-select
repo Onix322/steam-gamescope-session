@@ -34,8 +34,36 @@ EOF
         ;;
 esac
 
+# Preferred method: send "-shutdown" to the running Steam client through
+# Steam's own command pipe, the same way "steam -shutdown" does. This works
+# both for native Steam and inside the Flatpak sandbox, and does not depend
+# on /app/bin/steam or the Flatpak Python wrapper being available in the
+# launcher-service environment.
+shutdown_via_pipe() {
+    local pipe="${HOME:-}/.steam/steam.pipe"
+    local remote
+    [[ -p "$pipe" ]] || return 1
+    for remote in \
+        "${HOME:-}/.local/share/Steam/ubuntu12_32/steam-runtime/amd64/usr/bin/steam-runtime-steam-remote" \
+        "${HOME:-}/.steam/root/ubuntu12_32/steam-runtime/amd64/usr/bin/steam-runtime-steam-remote" \
+        "${HOME:-}/.steam/steam/ubuntu12_32/steam-runtime/amd64/usr/bin/steam-runtime-steam-remote"; do
+        [[ -x "$remote" ]] || continue
+        if command -v timeout >/dev/null 2>&1; then
+            if timeout 5 "$remote" -shutdown >/dev/null 2>&1; then
+                return 0
+            fi
+        elif "$remote" -shutdown >/dev/null 2>&1; then
+            return 0
+        fi
+    done
+    return 1
+}
+
 shutdown_steam() {
-    # Inside the Flatpak sandbox /app/bin/steam is Flatpak Steam's wrapper.
+    if shutdown_via_pipe; then
+        return 0
+    fi
+    # Fallbacks for setups where the pipe helper is not available.
     if [[ -x /app/bin/steam ]]; then
         /app/bin/steam -shutdown
     elif command -v steam >/dev/null 2>&1; then
@@ -54,5 +82,5 @@ if shutdown_steam >/dev/null 2>&1; then
     exit 0
 fi
 
-log "Could not find a Steam command to shut down (tried steam -shutdown)."
+log "Could not shut down Steam (tried Steam's command pipe and steam -shutdown)."
 exit 1

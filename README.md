@@ -292,9 +292,10 @@ when you close Steam you return to the login screen.
 
 Steam's **Switch to Desktop** button normally runs `steamos-session-select`,
 which does not exist on distributions other than SteamOS. The installed helper
-handles that call by shutting down Steam cleanly (`steam -shutdown`), which
-ends the gamescope session and brings the display manager/login screen back so
-you can choose Plasma (or another desktop session).
+handles that call by sending a shutdown request through Steam's command pipe
+(with `steam -shutdown` as fallback), which ends the gamescope session and
+brings the display manager/login screen back so you can choose Plasma (or
+another desktop session).
 
 ## Uninstall
 
