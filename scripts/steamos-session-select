@@ -34,6 +34,15 @@ EOF
         ;;
 esac
 
+# Leave a marker that the session launcher checks after Steam exits. This
+# makes "Switch to Desktop" return to the desktop even when the session was
+# started manually from a TTY (where a normal exit stays on the console).
+RETURN_MARKER="${XDG_RUNTIME_DIR:-/run/user/$(id -u)}/steam-gamescope-return"
+if [[ -d "${XDG_RUNTIME_DIR:-/run/user/$(id -u)}" ]]; then
+    : > "$RETURN_MARKER" 2>/dev/null && \
+        log "Return to desktop requested."
+fi
+
 # Preferred method: send "-shutdown" to the running Steam client through
 # Steam's own command pipe, the same way "steam -shutdown" does. This works
 # both for native Steam and inside the Flatpak sandbox, and does not depend
@@ -78,7 +87,7 @@ shutdown_steam() {
 }
 
 if shutdown_steam >/dev/null 2>&1; then
-    log "Steam shutdown requested; the session should now return to the login screen."
+    log "Steam shutdown requested; the session should now return to the desktop (or the login screen if no desktop session is active)."
     exit 0
 fi
 

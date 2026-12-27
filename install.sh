@@ -6,16 +6,26 @@ BIN_SRC="$SCRIPT_DIR/steam-gamescope-session"
 BIN_DST=/usr/local/bin/steam-gamescope-session
 CONFIG_BIN_SRC="$SCRIPT_DIR/steam-gamescope-config"
 CONFIG_BIN_DST=/usr/local/bin/steam-gamescope-config
-SELECT_SRC="$SCRIPT_DIR/steamos-session-select"
+SELECT_SRC="$SCRIPT_DIR/scripts/steamos-session-select"
 SELECT_DST=/usr/local/bin/steamos-session-select
-FLATPAK_SELECT_DST="${HOME:-}/.var/app/com.valvesoftware.Steam/.local/bin/steamos-session-select"
+SWITCH_SRC="$SCRIPT_DIR/scripts/steam-gamescope-switch-desktop"
+SWITCH_DST=/usr/local/bin/steam-gamescope-switch-desktop
+FLATPAK_HOME="${HOME:-}/.var/app/com.valvesoftware.Steam"
+FLATPAK_SELECT_DST="$FLATPAK_HOME/.local/bin/steamos-session-select"
+FLATPAK_SWITCH_DST="$FLATPAK_HOME/.local/bin/steam-gamescope-switch-desktop"
+FLATPAK_SWITCH_LINK="$FLATPAK_HOME/switch-to-desktop"
+FLATPAK_DESKTOP_DST="$FLATPAK_HOME/.local/share/applications/steam-gamescope-switch-desktop.desktop"
+NATIVE_DESKTOP_DST="${XDG_DATA_HOME:-$HOME/.local/share}/applications/steam-gamescope-switch-desktop.desktop"
 SESSION_SRC="$SCRIPT_DIR/steam-gamescope-session.desktop"
 SESSION_DST=/usr/share/wayland-sessions/steam-gamescope.desktop
 CONFIG_EXAMPLE="$SCRIPT_DIR/config.example.conf"
 CONFIG_USER="${XDG_CONFIG_HOME:-$HOME/.config}/steam-gamescope-session.conf"
+LOG_DIR="${XDG_STATE_HOME:-$HOME/.local/state}/steam-gamescope"
 
 WITH_SESSION=0
 UNINSTALL=0
+REINSTALL=0
+PURGE=0
 STEAM_CHOICE=auto
 
 usage() {
@@ -23,8 +33,9 @@ usage() {
 Usage: ./install.sh [options]
 
   (no options)       install /usr/local/bin/steam-gamescope-session,
-                     /usr/local/bin/steam-gamescope-config and
-                     /usr/local/bin/steamos-session-select
+                     /usr/local/bin/steam-gamescope-config,
+                     /usr/local/bin/steamos-session-select and the
+                     "Switch to Desktop" shortcut entry/command
   --steam=MODE       Steam to use: auto (default), flatpak, or native.
                      auto detects installed Steam and asks you to choose if
                      both Flatpak and native Steam are found. With an existing
@@ -32,6 +43,12 @@ Usage: ./install.sh [options]
                      STEAM_CMD and STEAM_ARGS in it.
   --wayland-session  also install the login screen entry
                      (/usr/share/wayland-sessions/steam-gamescope.desktop)
+  --reinstall        remove previously installed files first, then install
+                     fresh copies. Keeps the user config unless --purge is
+                     also given.
+  --purge            with --reinstall: also remove the user config and the
+                     session log, then create a fresh config from
+                     config.example.conf (the old config is backed up).
   --uninstall        remove installed files (keeps the user config)
   -h, --help         show this help
 EOF
@@ -40,6 +57,8 @@ EOF
 while (( $# )); do
     case "$1" in
         --wayland-session|--login-entry) WITH_SESSION=1 ;;
+        --reinstall) REINSTALL=1 ;;
+        --purge) REINSTALL=1; PURGE=1 ;;
         --uninstall) UNINSTALL=1 ;;
         --steam=*) STEAM_CHOICE=${1#--steam=} ;;
         --steam)
@@ -59,10 +78,33 @@ case "$STEAM_CHOICE" in
 esac
 
 if (( UNINSTALL )); then
-    sudo rm -f "$BIN_DST" "$CONFIG_BIN_DST" "$SELECT_DST" "$SESSION_DST"
-    rm -f "$FLATPAK_SELECT_DST"
-    echo "Uninstalled: $BIN_DST, $CONFIG_BIN_DST, $SELECT_DST, $SESSION_DST, $FLATPAK_SELECT_DST"
+    sudo rm -f "$BIN_DST" "$CONFIG_BIN_DST" "$SELECT_DST" "$SWITCH_DST" "$SESSION_DST"
+    rm -f "$FLATPAK_SELECT_DST" "$FLATPAK_SWITCH_DST" "$FLATPAK_SWITCH_LINK" \
+        "$FLATPAK_DESKTOP_DST" "$NATIVE_DESKTOP_DST"
+    echo "Uninstalled: $BIN_DST, $CONFIG_BIN_DST, $SELECT_DST, $SWITCH_DST, $SESSION_DST"
+    echo "Removed Flatpak/native Switch to Desktop entries"
     exit 0
+fi
+
+if (( REINSTALL )); then
+    echo "Full reinstall: removing previously installed files..."
+    sudo rm -f "$BIN_DST" "$CONFIG_BIN_DST" "$SELECT_DST" "$SWITCH_DST" "$SESSION_DST"
+    rm -f "$FLATPAK_SELECT_DST" "$FLATPAK_SWITCH_DST" "$FLATPAK_SWITCH_LINK" \
+        "$FLATPAK_DESKTOP_DST" "$NATIVE_DESKTOP_DST"
+    if (( PURGE )); then
+        if [[ -e "$CONFIG_USER" ]]; then
+            CONFIG_BACKUP="${CONFIG_USER}.bak.$(date +%Y%m%d-%H%M%S)"
+            cp -a "$CONFIG_USER" "$CONFIG_BACKUP"
+            rm -f "$CONFIG_USER"
+            echo "Reset config: $CONFIG_USER (backup: $CONFIG_BACKUP)"
+        fi
+        rm -rf "$LOG_DIR"
+        echo "Removed log directory: $LOG_DIR"
+    else
+        if [[ -e "$CONFIG_USER" ]]; then
+            echo "Keeping config: $CONFIG_USER (use --purge to reset it)"
+        fi
+    fi
 fi
 
 # --- Steam detection / selection --------------------------------------------
@@ -153,7 +195,7 @@ fi
 case "$STEAM_MODE" in
     flatpak)
         STEAM_CMD_VALUE="flatpak run com.valvesoftware.Steam"
-        STEAM_ARGS_VALUE="-gamepadui -steamos3"
+        STEAM_ARGS_VALUE="-gamepadui"
         ;;
     native)
         STEAM_CMD_VALUE=${NATIVE_CMD:-steam}
@@ -166,6 +208,7 @@ esac
 [[ -f "$BIN_SRC" ]] || { echo "Missing $BIN_SRC" >&2; exit 1; }
 [[ -f "$CONFIG_BIN_SRC" ]] || { echo "Missing $CONFIG_BIN_SRC" >&2; exit 1; }
 [[ -f "$SELECT_SRC" ]] || { echo "Missing $SELECT_SRC" >&2; exit 1; }
+[[ -f "$SWITCH_SRC" ]] || { echo "Missing $SWITCH_SRC" >&2; exit 1; }
 
 sudo install -Dm755 "$BIN_SRC" "$BIN_DST"
 echo "Installed: $BIN_DST"
@@ -173,10 +216,38 @@ sudo install -Dm755 "$CONFIG_BIN_SRC" "$CONFIG_BIN_DST"
 echo "Installed: $CONFIG_BIN_DST"
 sudo install -Dm755 "$SELECT_SRC" "$SELECT_DST"
 echo "Installed: $SELECT_DST (Switch to Desktop helper)"
+sudo install -Dm755 "$SWITCH_SRC" "$SWITCH_DST"
+echo "Installed: $SWITCH_DST (Switch to Desktop shortcut command)"
 
 if [[ "$STEAM_MODE" == flatpak ]]; then
     install -Dm755 "$SELECT_SRC" "$FLATPAK_SELECT_DST"
+    install -Dm755 "$SWITCH_SRC" "$FLATPAK_SWITCH_DST"
+    ln -sfn .local/bin/steam-gamescope-switch-desktop "$FLATPAK_SWITCH_LINK"
+    mkdir -p "$(dirname "$FLATPAK_DESKTOP_DST")"
+    cat > "$FLATPAK_DESKTOP_DST" <<EOF
+[Desktop Entry]
+Type=Application
+Name=Switch to Desktop
+Comment=Close Steam and return to the desktop session
+Exec=$HOME/.local/bin/steam-gamescope-switch-desktop
+Terminal=false
+NoDisplay=false
+EOF
     echo "Installed: $FLATPAK_SELECT_DST (Switch to Desktop helper for Flatpak Steam)"
+    echo "Installed: $FLATPAK_SWITCH_DST and $FLATPAK_SWITCH_LINK"
+    echo "Installed: $FLATPAK_DESKTOP_DST (add it once as a Non-Steam Game if SteamOS mode is off)"
+else
+    mkdir -p "$(dirname "$NATIVE_DESKTOP_DST")"
+    cat > "$NATIVE_DESKTOP_DST" <<EOF
+[Desktop Entry]
+Type=Application
+Name=Switch to Desktop
+Comment=Close Steam and return to the desktop session
+Exec=$SWITCH_DST
+Terminal=false
+NoDisplay=false
+EOF
+    echo "Installed: $NATIVE_DESKTOP_DST (add it once as a Non-Steam Game if SteamOS mode is off)"
 fi
 
 if (( WITH_SESSION )); then

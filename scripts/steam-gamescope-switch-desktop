@@ -1,0 +1,12 @@
+#!/usr/bin/env bash
+# Convenience entry point for the "Switch to Desktop" non-Steam shortcut.
+# It delegates to the compatibility helper, which writes the return marker
+# and shuts Steam down through its command pipe.
+set -u
+
+SCRIPT_DIR=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
+HELPER="$SCRIPT_DIR/steamos-session-select"
+if [[ ! -x "$HELPER" ]]; then
+    HELPER=/usr/local/bin/steamos-session-select
+fi
+exec "$HELPER" "$@"
