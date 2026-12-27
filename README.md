@@ -221,6 +221,28 @@ Keep in mind that Big Picture itself does not show every desktop Steam
 setting; options that only exist in the desktop client are still available
 by starting Steam normally on Plasma.
 
+### Flatpak Steam and gamescope's Wayland socket
+
+gamescope exposes its Wayland socket as `GAMESCOPE_WAYLAND_DISPLAY`
+(`gamescope-0`) and does not set `WAYLAND_DISPLAY`. Flatpak, however, decides
+which host socket to expose from `WAYLAND_DISPLAY`, and renames it to
+`wayland-0` inside the sandbox. Without help, Steam inside Flatpak sees
+`GAMESCOPE_WAYLAND_DISPLAY=gamescope-0`, which does not exist in the sandbox,
+so it logs `wayland: init failed to connect to display` and falls back to X11.
+That can break the overlay and Steam Input integration in the DRM session.
+
+The launcher handles this for Flatpak Steam: it exports
+`WAYLAND_DISPLAY=$GAMESCOPE_WAYLAND_DISPLAY` for the `flatpak` process (so
+Flatpak mounts the gamescope socket) and passes
+`--env=GAMESCOPE_WAYLAND_DISPLAY=wayland-0` into the sandbox (so Steam
+connects to the mounted socket). Native Steam does not need this because it
+runs outside the Flatpak sandbox and can use `gamescope-0` directly.
+
+If you still see `wayland: init failed to connect to display` in
+`~/.local/state/steam-gamescope/last-session.log`, check that your config
+uses the launcher's Flatpak command (`flatpak run com.valvesoftware.Steam`)
+and not a custom wrapper, then reinstall.
+
 ### Switching between a game and Big Picture
 
 gamescope's DRM backend is a fullscreen session, not a desktop window

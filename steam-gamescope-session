@@ -546,30 +546,43 @@ read -r -a STEAM_ARGS_ARR <<< "$STEAM_ARGS"
 [[ ${#STEAM_CMD_ARR[@]} -gt 0 ]] || die "STEAM_CMD is empty."
 command -v "${STEAM_CMD_ARR[0]}" >/dev/null 2>&1 || die "cannot find Steam command: '${STEAM_CMD_ARR[0]}'."
 
-# Flatpak Steam's sandbox cannot see host /usr/local/bin, so the
-# steamos-session-select helper ("Switch to Desktop") is installed in the
-# app's home (~/.var/app/com.valvesoftware.Steam/.local/bin on the host =
-# ~/.local/bin inside the sandbox). Add that directory to the sandbox PATH.
+# Flatpak Steam's sandbox needs two adjustments:
+#   1. It cannot see host /usr/local/bin, so the steamos-session-select helper
+#      ("Switch to Desktop") is installed in the app's home
+#      (~/.var/app/com.valvesoftware.Steam/.local/bin on the host =
+#      ~/.local/bin inside the sandbox). Add that directory to the sandbox PATH.
+#   2. Flatpak maps the host Wayland socket to "wayland-0" inside the sandbox,
+#      so the value of GAMESCOPE_WAYLAND_DISPLAY from gamescope ("gamescope-0")
+#      does not exist there. Point Steam at the mapped socket, otherwise Steam
+#      cannot use gamescope's Wayland integration (which also affects the
+#      overlay and Steam Input).
 if [[ "${STEAM_CMD_ARR[0]}" == "flatpak" ]]; then
     _flatpak_run_idx=""
     _flatpak_has_path_env=0
+    _flatpak_has_gamescope_env=0
     for _i in "${!STEAM_CMD_ARR[@]}"; do
         if [[ "${STEAM_CMD_ARR[$_i]}" == "run" && -z "$_flatpak_run_idx" ]]; then
             _flatpak_run_idx=$_i
         fi
         [[ "${STEAM_CMD_ARR[$_i]}" == --env=PATH=* ]] && _flatpak_has_path_env=1
+        [[ "${STEAM_CMD_ARR[$_i]}" == --env=GAMESCOPE_WAYLAND_DISPLAY=* ]] && _flatpak_has_gamescope_env=1
     done
-    if [[ -n "$_flatpak_run_idx" ]] && (( ! _flatpak_has_path_env )); then
+    if [[ -n "$_flatpak_run_idx" ]]; then
         _new_steam_cmd=()
         for _i in "${!STEAM_CMD_ARR[@]}"; do
             _new_steam_cmd+=( "${STEAM_CMD_ARR[$_i]}" )
             if [[ "$_i" == "$_flatpak_run_idx" ]]; then
-                _new_steam_cmd+=( "--env=PATH=/app/bin:/app/utils/bin:/usr/bin:${HOME}/.local/bin" )
+                if (( ! _flatpak_has_path_env )); then
+                    _new_steam_cmd+=( "--env=PATH=/app/bin:/app/utils/bin:/usr/bin:${HOME}/.local/bin" )
+                fi
+                if (( ! _flatpak_has_gamescope_env )); then
+                    _new_steam_cmd+=( "--env=GAMESCOPE_WAYLAND_DISPLAY=wayland-0" )
+                fi
             fi
         done
         STEAM_CMD_ARR=( "${_new_steam_cmd[@]}" )
     fi
-    unset _flatpak_run_idx _flatpak_has_path_env _new_steam_cmd _i
+    unset _flatpak_run_idx _flatpak_has_path_env _flatpak_has_gamescope_env _new_steam_cmd _i
 fi
 
 if [[ "${STEAM_CMD_ARR[0]}" == "flatpak" ]] && [[ "$MODE" == "run" ]]; then
@@ -622,7 +635,21 @@ if [[ "$STEAM_GAMESCOPE_INHIBIT" == "1" ]]; then
         log "Warning: systemd-inhibit is missing; continuing without idle/sleep inhibition."
     fi
 fi
-CMD+=("$GAMESCOPE_BIN" "${GAMESCOPE_ARGS[@]}" -- "${STEAM_CMD_ARR[@]}" "${STEAM_ARGS_ARR[@]}")
+# gamescope exposes its Wayland socket as $GAMESCOPE_WAYLAND_DISPLAY
+# ("gamescope-0") but does not set WAYLAND_DISPLAY. Flatpak decides which
+# socket to expose in the sandbox from WAYLAND_DISPLAY, so export it for the
+# Flatpak process; inside the sandbox Flatpak renames it to "wayland-0"
+# (handled above with --env=GAMESCOPE_WAYLAND_DISPLAY=wayland-0).
+if [[ "${STEAM_CMD_ARR[0]}" == "flatpak" ]]; then
+    CMD+=("$GAMESCOPE_BIN" "${GAMESCOPE_ARGS[@]}" -- sh -c '
+        if [ -n "${GAMESCOPE_WAYLAND_DISPLAY:-}" ]; then
+            WAYLAND_DISPLAY=$GAMESCOPE_WAYLAND_DISPLAY
+            export WAYLAND_DISPLAY
+        fi
+        exec "$@"' sh "${STEAM_CMD_ARR[@]}" "${STEAM_ARGS_ARR[@]}")
+else
+    CMD+=("$GAMESCOPE_BIN" "${GAMESCOPE_ARGS[@]}" -- "${STEAM_CMD_ARR[@]}" "${STEAM_ARGS_ARR[@]}")
+fi
 
 if [[ "$MODE" == "dry_run" ]]; then
     printf 'Monitor: %s (%s) — %s @ %s Hz\n' "$CONNECTOR" "$DISPLAY_NAME" "$RES" "$HZ" >&2
