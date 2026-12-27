@@ -52,6 +52,7 @@ STEAM_GAMESCOPE_REFRESH=${STEAM_GAMESCOPE_REFRESH:-auto}
 STEAM_GAMESCOPE_ADAPTIVE_SYNC=${STEAM_GAMESCOPE_ADAPTIVE_SYNC:-1}
 STEAM_GAMESCOPE_HDR=${STEAM_GAMESCOPE_HDR:-0}
 STEAM_GAMESCOPE_EXTRA_ARGS=${STEAM_GAMESCOPE_EXTRA_ARGS:-}
+STEAM_GAMESCOPE_SDL_VIDEO_DRIVER=${STEAM_GAMESCOPE_SDL_VIDEO_DRIVER:-}
 STEAM_GAMESCOPE_MANGOAPP=${STEAM_GAMESCOPE_MANGOAPP:-0}
 STEAM_GAMESCOPE_DEBUG_HUD=${STEAM_GAMESCOPE_DEBUG_HUD:-0}
 STEAM_GAMESCOPE_INHIBIT=${STEAM_GAMESCOPE_INHIBIT:-1}
@@ -560,12 +561,14 @@ if [[ "${STEAM_CMD_ARR[0]}" == "flatpak" ]]; then
     _flatpak_run_idx=""
     _flatpak_has_path_env=0
     _flatpak_has_gamescope_env=0
+    _flatpak_has_sdl_env=0
     for _i in "${!STEAM_CMD_ARR[@]}"; do
         if [[ "${STEAM_CMD_ARR[$_i]}" == "run" && -z "$_flatpak_run_idx" ]]; then
             _flatpak_run_idx=$_i
         fi
         [[ "${STEAM_CMD_ARR[$_i]}" == --env=PATH=* ]] && _flatpak_has_path_env=1
         [[ "${STEAM_CMD_ARR[$_i]}" == --env=GAMESCOPE_WAYLAND_DISPLAY=* ]] && _flatpak_has_gamescope_env=1
+        [[ "${STEAM_CMD_ARR[$_i]}" == --env=SDL_VIDEO_DRIVER=* ]] && _flatpak_has_sdl_env=1
     done
     if [[ -n "$_flatpak_run_idx" ]]; then
         _new_steam_cmd=()
@@ -578,11 +581,14 @@ if [[ "${STEAM_CMD_ARR[0]}" == "flatpak" ]]; then
                 if (( ! _flatpak_has_gamescope_env )); then
                     _new_steam_cmd+=( "--env=GAMESCOPE_WAYLAND_DISPLAY=wayland-0" )
                 fi
+                if (( ! _flatpak_has_sdl_env )) && [[ -n "$STEAM_GAMESCOPE_SDL_VIDEO_DRIVER" ]]; then
+                    _new_steam_cmd+=( "--env=SDL_VIDEO_DRIVER=${STEAM_GAMESCOPE_SDL_VIDEO_DRIVER}" )
+                fi
             fi
         done
         STEAM_CMD_ARR=( "${_new_steam_cmd[@]}" )
     fi
-    unset _flatpak_run_idx _flatpak_has_path_env _flatpak_has_gamescope_env _new_steam_cmd _i
+    unset _flatpak_run_idx _flatpak_has_path_env _flatpak_has_gamescope_env _flatpak_has_sdl_env _new_steam_cmd _i
 fi
 
 if [[ "${STEAM_CMD_ARR[0]}" == "flatpak" ]] && [[ "$MODE" == "run" ]]; then
@@ -597,6 +603,12 @@ fi
 # Session variables needed by Steam/Flatpak when starting from a clean TTY.
 export XDG_SESSION_TYPE=wayland
 export XDG_CURRENT_DESKTOP=gamescope
+# Some SDL games force X11 in their launcher script (CS2 sets
+# SDL_VIDEO_DRIVER=x11 when the variable is empty). Setting it here makes
+# them run as Wayland clients inside gamescope instead.
+if [[ -n "$STEAM_GAMESCOPE_SDL_VIDEO_DRIVER" ]]; then
+    export SDL_VIDEO_DRIVER="$STEAM_GAMESCOPE_SDL_VIDEO_DRIVER"
+fi
 if [[ "$MODE" == "run" ]]; then
     export XDG_RUNTIME_DIR=${XDG_RUNTIME_DIR:-/run/user/$(id -u)}
     [[ -d "$XDG_RUNTIME_DIR" ]] || die "XDG_RUNTIME_DIR ($XDG_RUNTIME_DIR) does not exist. Log in normally on the TTY (login), not via su."

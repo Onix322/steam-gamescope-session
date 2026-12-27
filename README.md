@@ -142,6 +142,11 @@ game's VSync or Steam's framerate limiter.
   STEAM_GAMESCOPE_MANGOAPP=1 steam-gamescope-session
   ```
 - **gamescope built-in HUD**: `STEAM_GAMESCOPE_DEBUG_HUD=1`.
+- **SDL games on Wayland**: set
+  `STEAM_GAMESCOPE_SDL_VIDEO_DRIVER="wayland"` in the config to export
+  `SDL_VIDEO_DRIVER=wayland`. Some games (CS2, for example) force
+  `SDL_VIDEO_DRIVER=x11` in their launcher script when the variable is unset;
+  this makes them run as Wayland clients inside gamescope instead.
 - **Steam overlay**: `Shift+Tab` in game (`-e` integration is active). See
   [SteamOS mode and the overlay](#steamos-mode-and-the-overlay) if the
   overlay or the in-game Steam button does not respond.
