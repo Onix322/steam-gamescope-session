@@ -3,7 +3,7 @@
 A small launcher that starts **Steam Big Picture in gamescope DRM mode** from a
 **TTY**, automatically taking over a monitor, fullscreen, with no desktop
 compositor on top. It is meant for Linux setups with DRM/KMS, logind, and
-Flatpak Steam.
+Flatpak or native Steam.
 
 ## What it does
 
@@ -24,7 +24,8 @@ Flatpak Steam.
   exit (`loginctl activate`, with a `chvt` fallback) when possible;
 - installs a `steamos-session-select` helper so Steam's **Switch to Desktop**
   closes the Steam session and returns to the login screen / session manager
-  (where you can choose Plasma), also for Flatpak Steam.
+  (where you can choose Plasma) when no other graphical session is active —
+  otherwise the existing session is restored; also works for Flatpak Steam.
 
 ## Requirements
 
@@ -44,9 +45,9 @@ Flatpak Steam.
 | --- | --- |
 | `steam-gamescope-session` | main script (starts the session) |
 | `steam-gamescope-config` | interactive terminal configurator (change settings) |
-| `steamos-session-select` | helper for Steam's "Switch to Desktop" (returns to the login screen) |
+| `steamos-session-select` | helper for Steam's "Switch to Desktop" (shuts Steam down cleanly) |
 | `config.example.conf` | example user configuration |
-| `install.sh` | installs to `/usr/local/bin`, detects/selects Flatpak or native Steam, checks dependencies |
+| `install.sh` | installs to `/usr/local/bin` and the Flatpak Steam helper directory, detects/selects Flatpak or native Steam, checks dependencies |
 | `uninstall.sh` | removes the installed files (optionally purges config and log) |
 | `steam-gamescope-session.desktop` | optional: "Steam Big Picture (gamescope)" in the login screen |
 
@@ -288,14 +289,19 @@ session:
 On the next login, **"Steam Big Picture (gamescope)"** appears in your display
 manager (SDDM, plasmalogin, GDM, etc.). When selected there, the session still
 runs on DRM, on the active TTY, so it takes over the monitor the same way — and
-when you close Steam you return to the login screen.
+when you close Steam you return to the login screen (unless another graphical
+session for your user is still active; then that session is restored
+automatically).
 
 Steam's **Switch to Desktop** button normally runs `steamos-session-select`,
 which does not exist on distributions other than SteamOS. The installed helper
 handles that call by sending a shutdown request through Steam's command pipe
 (with `steam -shutdown` as fallback), which ends the gamescope session and
 brings the display manager/login screen back so you can choose Plasma (or
-another desktop session).
+another desktop session). If another graphical session is still active for
+your user, the launcher returns to that session instead; set
+`STEAM_GAMESCOPE_RETURN_TO_PREVIOUS=0` (or option 9 in `steam-gamescope-config`)
+to always return to the login screen.
 
 ## Uninstall
 
@@ -336,8 +342,10 @@ another desktop session).
   `steamos-session-select`, which must exist in its environment. Re-run
   `./install.sh --steam=flatpak` (or `--steam=native`) to install/update the
   helper, check `--check` for the "Switch to Desktop helper" line, then start
-  the session again from the login screen. The helper shuts Steam down, so the
-  display manager returns and you can log into Plasma.
+  the session again from the login screen. The helper shuts Steam down; the
+  session then returns to the login manager (or to another active graphical
+  session). To always go back to the login manager, set
+  `STEAM_GAMESCOPE_RETURN_TO_PREVIOUS=0`.
 - **Does not return to the desktop automatically** — `loginctl activate` may
   need polkit permissions that are not available on a TTY; switch back with
   `Ctrl+Alt+F2` (or your desktop's TTY). You can disable the attempt with
