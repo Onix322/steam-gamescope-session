@@ -1,4 +1,4 @@
-# plm-steam-entry
+# steam-gamescope-session
 
 A small launcher that starts **Steam Big Picture in gamescope DRM mode** from a
 **TTY**, automatically taking over a monitor, fullscreen, with no desktop
