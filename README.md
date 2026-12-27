@@ -202,12 +202,25 @@ without editing files by hand:
 11. Extra gamescope arguments
 12. Steam launcher (`flatpak`, `native`, or `auto`)
 
-Booleans toggle directly; for the others, press Enter to keep the current
-value. Invalid values are rejected with a short message. Every change is
-saved immediately to `~/.config/steam-gamescope-session.conf`; comments and
-all other lines in the file are preserved. If the file does not exist yet, it
-is created. System-wide settings in `/etc/steam-gamescope-session.conf` are
-shown as defaults and are never modified. Press `q` to quit.
+When you choose a setting, its current value is **prefilled** in the prompt:
+press Enter (or clear the line and press Enter) to go back without changing
+it, or edit the value and press Enter to stage the new one. Booleans use the
+same prefill (`0` or `1`). Invalid values are rejected with a short message
+and you return to the menu.
+
+Changes are **staged in memory**, not written immediately. The menu shows
+`Pending changes: yes` while something is staged, and offers three exit
+options:
+
+- `save` — write pending changes to `~/.config/steam-gamescope-session.conf`
+  and stay in the menu;
+- `quit` — exit and discard pending changes;
+- `quit-save` — write pending changes and exit.
+
+Only the changed keys are written; comments and all other lines in the file
+are preserved. If the file does not exist yet, it is created on save.
+System-wide settings in `/etc/steam-gamescope-session.conf` are shown as
+defaults and are never modified.
 
 `steam-gamescope-config --help` shows usage; it takes no other arguments.
 Changes take effect on the next `steam-gamescope-session` start.
