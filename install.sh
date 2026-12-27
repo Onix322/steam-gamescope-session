@@ -4,6 +4,8 @@ set -euo pipefail
 SCRIPT_DIR=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
 BIN_SRC="$SCRIPT_DIR/steam-gamescope-session"
 BIN_DST=/usr/local/bin/steam-gamescope-session
+CONFIG_BIN_SRC="$SCRIPT_DIR/steam-gamescope-config"
+CONFIG_BIN_DST=/usr/local/bin/steam-gamescope-config
 SESSION_SRC="$SCRIPT_DIR/steam-gamescope-session.desktop"
 SESSION_DST=/usr/share/wayland-sessions/steam-gamescope.desktop
 CONFIG_EXAMPLE="$SCRIPT_DIR/config.example.conf"
@@ -17,7 +19,8 @@ usage() {
     cat <<'EOF'
 Usage: ./install.sh [options]
 
-  (no options)       install /usr/local/bin/steam-gamescope-session
+  (no options)       install /usr/local/bin/steam-gamescope-session and
+                     /usr/local/bin/steam-gamescope-config
   --steam=MODE       Steam to use: auto (default), flatpak, or native.
                      auto detects installed Steam and asks you to choose if
                      both Flatpak and native Steam are found. With an existing
@@ -52,8 +55,8 @@ case "$STEAM_CHOICE" in
 esac
 
 if (( UNINSTALL )); then
-    sudo rm -f "$BIN_DST" "$SESSION_DST"
-    echo "Uninstalled: $BIN_DST, $SESSION_DST"
+    sudo rm -f "$BIN_DST" "$CONFIG_BIN_DST" "$SESSION_DST"
+    echo "Uninstalled: $BIN_DST, $CONFIG_BIN_DST, $SESSION_DST"
     exit 0
 fi
 
@@ -72,17 +75,30 @@ native_steam_cmd() {
     fi
 }
 
+quote_config_value() {
+    local s=$1 q="'"
+    q+=${s//\'/\'\\\'\'}
+    q+="'"
+    printf '%s' "$q"
+}
+
 set_config_value() {
-    local file=$1 key=$2 value=$3 tmp
+    local file=$1 key=$2 value=$3 quoted tmp
+    quoted=$(quote_config_value "$value")
     tmp=$(mktemp)
-    awk -v key="$key" -v value="$value" '
-        BEGIN { done = 0 }
-        index($0, key "=") == 1 {
-            if (!done) { print key "=\"" value "\""; done = 1 }
+    CONFIG_KEY=$key CONFIG_VALUE=$quoted awk '
+        BEGIN {
+            key = ENVIRON["CONFIG_KEY"]
+            val = ENVIRON["CONFIG_VALUE"]
+            done = 0
+            re = "^[ \t]*" key "="
+        }
+        $0 ~ re {
+            if (!done) { print key "=" val; done = 1 }
             next
         }
         { print }
-        END { if (!done) print key "=\"" value "\"" }
+        END { if (!done) print key "=" val }
     ' "$file" > "$tmp"
     cat "$tmp" > "$file"
     rm -f "$tmp"
@@ -143,9 +159,12 @@ esac
 # --- Installation -----------------------------------------------------------
 
 [[ -f "$BIN_SRC" ]] || { echo "Missing $BIN_SRC" >&2; exit 1; }
+[[ -f "$CONFIG_BIN_SRC" ]] || { echo "Missing $CONFIG_BIN_SRC" >&2; exit 1; }
 
 sudo install -Dm755 "$BIN_SRC" "$BIN_DST"
 echo "Installed: $BIN_DST"
+sudo install -Dm755 "$CONFIG_BIN_SRC" "$CONFIG_BIN_DST"
+echo "Installed: $CONFIG_BIN_DST"
 
 if (( WITH_SESSION )); then
     sudo install -Dm644 "$SESSION_SRC" "$SESSION_DST"
@@ -230,4 +249,6 @@ Done. Run from a TTY (Ctrl+Alt+F3, log in):
   steam-gamescope-session
 Full diagnostic without starting Steam:
   steam-gamescope-session --check
+Change settings later:
+  steam-gamescope-config
 EOF

@@ -10,6 +10,7 @@
 #   ./steam-gamescope-session --check      # full diagnostics (starts nothing)
 #   ./steam-gamescope-session --print-display
 #   ./steam-gamescope-session --dry-run    # print the command, start nothing
+#   ./steam-gamescope-config               # interactive configurator (menu)
 #
 # Configuration: /etc/steam-gamescope-session.conf and/or
 # ~/.config/steam-gamescope-session.conf (see config.example.conf).
@@ -32,6 +33,7 @@ Usage:
 
 Configuration: /etc/steam-gamescope-session.conf, then
 ~/.config/steam-gamescope-session.conf (example: config.example.conf).
+Interactive settings editor: steam-gamescope-config
 EOF
 }
 

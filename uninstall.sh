@@ -2,6 +2,7 @@
 set -euo pipefail
 
 BIN_DST=/usr/local/bin/steam-gamescope-session
+CONFIG_BIN_DST=/usr/local/bin/steam-gamescope-config
 SESSION_DST=/usr/share/wayland-sessions/steam-gamescope.desktop
 CONFIG_USER="${XDG_CONFIG_HOME:-$HOME/.config}/steam-gamescope-session.conf"
 LOG_DIR="${XDG_STATE_HOME:-$HOME/.local/state}/steam-gamescope"
@@ -18,7 +19,8 @@ for arg in "$@"; do
 Usage: ./uninstall.sh [--purge] [--dry-run]
 
   (no options)  remove the installed files
-                (/usr/local/bin/steam-gamescope-session and the optional
+                (/usr/local/bin/steam-gamescope-session,
+                /usr/local/bin/steam-gamescope-config and the optional
                 /usr/share/wayland-sessions/steam-gamescope.desktop)
                 and keep the user config and log
   --purge       also remove the user config and the session log directory
@@ -55,6 +57,7 @@ remove_user_path() {
 }
 
 remove_system_file "$BIN_DST"
+remove_system_file "$CONFIG_BIN_DST"
 remove_system_file "$SESSION_DST"
 
 if (( PURGE )); then

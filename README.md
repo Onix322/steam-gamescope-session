@@ -40,6 +40,7 @@ Flatpak Steam.
 | File | Purpose |
 | --- | --- |
 | `steam-gamescope-session` | main script (starts the session) |
+| `steam-gamescope-config` | interactive terminal configurator (change settings) |
 | `config.example.conf` | example user configuration |
 | `install.sh` | installs to `/usr/local/bin`, detects/selects Flatpak or native Steam, checks dependencies |
 | `uninstall.sh` | removes the installed files (optionally purges config and log) |
@@ -175,10 +176,47 @@ settings are kept. You can also edit those two lines by hand. If `STEAM_CMD`
 is omitted or set to `auto`, the script auto-detects at startup (Flatpak
 first, then native).
 
+## Changing settings (terminal configurator)
+
+After installing (or directly from the project directory), run:
+
+```bash
+steam-gamescope-config        # installed command
+./steam-gamescope-config      # from the project directory
+```
+
+It shows a numbered menu with the current values and lets you change them
+without editing files by hand:
+
+1. Monitor (`auto` or a connector such as `DP-1`, `HDMI-A-1`; detected
+   connectors are listed)
+2. Resolution (`auto` or `WIDTHxHEIGHT`)
+3. Refresh rate (`auto` or a number)
+4. Adaptive sync (on/off)
+5. HDR (on/off)
+6. MangoHud overlay (on/off)
+7. gamescope debug HUD (on/off)
+8. Inhibit idle/sleep (on/off)
+9. Return to desktop (on/off)
+10. Log file path (or `none`)
+11. Extra gamescope arguments
+12. Steam launcher (`flatpak`, `native`, or `auto`)
+
+Booleans toggle directly; for the others, press Enter to keep the current
+value. Invalid values are rejected with a short message. Every change is
+saved immediately to `~/.config/steam-gamescope-session.conf`; comments and
+all other lines in the file are preserved. If the file does not exist yet, it
+is created. System-wide settings in `/etc/steam-gamescope-session.conf` are
+shown as defaults and are never modified. Press `q` to quit.
+
+`steam-gamescope-config --help` shows usage; it takes no other arguments.
+Changes take effect on the next `steam-gamescope-session` start.
+
 ## Configuration
 
 `./install.sh` creates `~/.config/steam-gamescope-session.conf` from the
-example. Everything can be changed there or passed through the environment:
+example. You can use `steam-gamescope-config` for common changes, edit the
+file by hand, or pass values through the environment:
 
 ```bash
 # pick a specific monitor (see --print-display for connector names)
@@ -230,7 +268,7 @@ when you close Steam you return to the login screen.
 ## Uninstall
 
 ```bash
-./uninstall.sh              # removes the installed files, keeps config and log
+./uninstall.sh              # removes installed binaries/entry, keeps config and log
 ./uninstall.sh --purge      # also removes ~/.config/steam-gamescope-session.conf
                             # and ~/.local/state/steam-gamescope/
 ./uninstall.sh --dry-run    # only shows what would be removed

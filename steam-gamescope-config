@@ -1,0 +1,304 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+# Interactive terminal configurator for steam-gamescope-session.
+# Changes only the user config (~/.config/steam-gamescope-session.conf).
+
+CONFIG_SYSTEM=/etc/steam-gamescope-session.conf
+CONFIG_USER="${XDG_CONFIG_HOME:-$HOME/.config}/steam-gamescope-session.conf"
+
+usage() {
+    cat <<'EOF'
+steam-gamescope-config — change steam-gamescope-session settings interactively
+
+Usage:
+  steam-gamescope-config          open the menu
+  steam-gamescope-config -h       show this help
+
+Edits only the user config:
+  ~/.config/steam-gamescope-session.conf
+Changes are saved immediately. System-wide settings in
+/etc/steam-gamescope-session.conf are shown as defaults and are not modified.
+EOF
+}
+
+case "${1:-}" in
+    "") ;;
+    -h|--help) usage; exit 0 ;;
+    *) echo "Unknown argument: $1 (see --help)" >&2; exit 2 ;;
+esac
+
+# ---------------------------------------------------------------------------
+# Load effective values (defaults <- system config <- user config)
+# ---------------------------------------------------------------------------
+unset STEAM_GAMESCOPE_OUTPUT STEAM_GAMESCOPE_MODE STEAM_GAMESCOPE_REFRESH \
+      STEAM_GAMESCOPE_ADAPTIVE_SYNC STEAM_GAMESCOPE_HDR STEAM_GAMESCOPE_EXTRA_ARGS \
+      STEAM_GAMESCOPE_MANGOAPP STEAM_GAMESCOPE_DEBUG_HUD STEAM_GAMESCOPE_INHIBIT \
+      STEAM_GAMESCOPE_RETURN_TO_PREVIOUS STEAM_GAMESCOPE_LOG STEAM_CMD STEAM_ARGS
+
+[[ -r "$CONFIG_SYSTEM" ]] && . "$CONFIG_SYSTEM"
+[[ -r "$CONFIG_USER" ]] && . "$CONFIG_USER"
+
+STEAM_GAMESCOPE_OUTPUT=${STEAM_GAMESCOPE_OUTPUT:-auto}
+STEAM_GAMESCOPE_MODE=${STEAM_GAMESCOPE_MODE:-auto}
+STEAM_GAMESCOPE_REFRESH=${STEAM_GAMESCOPE_REFRESH:-auto}
+STEAM_GAMESCOPE_ADAPTIVE_SYNC=${STEAM_GAMESCOPE_ADAPTIVE_SYNC:-1}
+STEAM_GAMESCOPE_HDR=${STEAM_GAMESCOPE_HDR:-0}
+STEAM_GAMESCOPE_EXTRA_ARGS=${STEAM_GAMESCOPE_EXTRA_ARGS:-}
+STEAM_GAMESCOPE_MANGOAPP=${STEAM_GAMESCOPE_MANGOAPP:-0}
+STEAM_GAMESCOPE_DEBUG_HUD=${STEAM_GAMESCOPE_DEBUG_HUD:-0}
+STEAM_GAMESCOPE_INHIBIT=${STEAM_GAMESCOPE_INHIBIT:-1}
+STEAM_GAMESCOPE_RETURN_TO_PREVIOUS=${STEAM_GAMESCOPE_RETURN_TO_PREVIOUS:-1}
+STEAM_GAMESCOPE_LOG=${STEAM_GAMESCOPE_LOG:-"${XDG_STATE_HOME:-$HOME/.local/state}/steam-gamescope/last-session.log"}
+STEAM_CMD=${STEAM_CMD:-auto}
+STEAM_ARGS=${STEAM_ARGS:-}
+
+# ---------------------------------------------------------------------------
+# Config file helpers
+# ---------------------------------------------------------------------------
+ensure_user_config() {
+    if [[ ! -e "$CONFIG_USER" ]]; then
+        mkdir -p -- "$(dirname -- "$CONFIG_USER")"
+        {
+            printf '# steam-gamescope-session user configuration\n'
+            printf '# Written by steam-gamescope-config; edit by hand if you prefer.\n'
+        } > "$CONFIG_USER"
+    fi
+}
+
+# Shell-single-quote a literal value, so the config can be sourced safely.
+quote_config_value() {
+    local s=$1 q="'"
+    q+=${s//\'/\'\\\'\'}
+    q+="'"
+    printf '%s' "$q"
+}
+
+# Replace the active KEY=... line (first one) with KEY='value'; remove any
+# duplicate active lines; append the line if KEY is not set in the file yet.
+# All comments and other lines are preserved.
+set_config_value() {
+    local file=$1 key=$2 value=$3 quoted tmp
+    quoted=$(quote_config_value "$value")
+    ensure_user_config
+    tmp=$(mktemp)
+    CONFIG_KEY=$key CONFIG_VALUE=$quoted awk '
+        BEGIN {
+            key = ENVIRON["CONFIG_KEY"]
+            val = ENVIRON["CONFIG_VALUE"]
+            done = 0
+            re = "^[ \t]*" key "="
+        }
+        $0 ~ re {
+            if (!done) { print key "=" val; done = 1 }
+            next
+        }
+        { print }
+        END { if (!done) print key "=" val }
+    ' "$file" > "$tmp"
+    cat -- "$tmp" > "$file"
+    rm -f -- "$tmp"
+}
+
+save_setting() {
+    local key=$1 value=$2
+    set_config_value "$CONFIG_USER" "$key" "$value"
+    printf 'Saved %s=%s\n' "$key" "$(quote_config_value "$value")"
+}
+
+# ---------------------------------------------------------------------------
+# Steam / DRM detection helpers (display only)
+# ---------------------------------------------------------------------------
+native_steam_cmd() {
+    if command -v steam >/dev/null 2>&1; then
+        command -v steam
+    elif [[ -x "${HOME:-}/.steam/steam/steam.sh" ]]; then
+        printf '%s\n' "$HOME/.steam/steam/steam.sh"
+    fi
+}
+
+flatpak_steam_installed() {
+    command -v flatpak >/dev/null 2>&1 && flatpak info com.valvesoftware.Steam >/dev/null 2>&1
+}
+
+steam_mode_label() {
+    case "${STEAM_CMD:-auto}" in
+        ""|auto) printf 'auto (detect at startup)' ;;
+        *com.valvesoftware.Steam*) printf 'flatpak' ;;
+        *) printf 'native (%s)' "$STEAM_CMD" ;;
+    esac
+}
+
+drm_connectors() {
+    local d name status list=""
+    for d in /sys/class/drm/card*-*; do
+        [[ -e "$d/status" ]] || continue
+        status=$(cat "$d/status" 2>/dev/null || true)
+        [[ "$status" == "connected" ]] || continue
+        name=${d##*/}
+        name=${name#card*-}
+        list+="${list:+, }$name"
+    done
+    printf '%s' "${list:-none detected}"
+}
+
+onoff() {
+    if [[ "$1" == "1" ]]; then printf '1 (on)'; else printf '0 (off)'; fi
+}
+
+# ---------------------------------------------------------------------------
+# Menu and editors
+# ---------------------------------------------------------------------------
+print_menu() {
+    local extra="${STEAM_GAMESCOPE_EXTRA_ARGS:-(none)}"
+    printf '\n=== steam-gamescope configuration ===\n'
+    printf 'File: %s\n\n' "$CONFIG_USER"
+    printf '  %2d) %-24s %s\n' 1  "Monitor"              "$STEAM_GAMESCOPE_OUTPUT"
+    printf '  %2d) %-24s %s\n' 2  "Resolution"           "$STEAM_GAMESCOPE_MODE"
+    printf '  %2d) %-24s %s\n' 3  "Refresh rate"         "$STEAM_GAMESCOPE_REFRESH"
+    printf '  %2d) %-24s %s\n' 4  "Adaptive sync"        "$(onoff "$STEAM_GAMESCOPE_ADAPTIVE_SYNC")"
+    printf '  %2d) %-24s %s\n' 5  "HDR"                  "$(onoff "$STEAM_GAMESCOPE_HDR")"
+    printf '  %2d) %-24s %s\n' 6  "MangoHud overlay"     "$(onoff "$STEAM_GAMESCOPE_MANGOAPP")"
+    printf '  %2d) %-24s %s\n' 7  "gamescope debug HUD"  "$(onoff "$STEAM_GAMESCOPE_DEBUG_HUD")"
+    printf '  %2d) %-24s %s\n' 8  "Inhibit idle/sleep"   "$(onoff "$STEAM_GAMESCOPE_INHIBIT")"
+    printf '  %2d) %-24s %s\n' 9  "Return to desktop"    "$(onoff "$STEAM_GAMESCOPE_RETURN_TO_PREVIOUS")"
+    printf '  %2d) %-24s %s\n' 10 "Log file"             "$STEAM_GAMESCOPE_LOG"
+    printf '  %2d) %-24s %s\n' 11 "Extra gamescope args" "$extra"
+    printf '  %2d) %-24s %s\n' 12 "Steam launcher"       "$(steam_mode_label)"
+    printf '\n   q) Quit (changes are saved immediately)\n'
+}
+
+edit_toggle() {
+    local key=$1 label=$2 current=$3 var=$4 new
+    if [[ "$current" == "1" ]]; then new=0; else new=1; fi
+    printf '\n%s: %s -> %s\n' "$label" "$(onoff "$current")" "$(onoff "$new")"
+    save_setting "$key" "$new"
+    printf -v "$var" '%s' "$new"
+}
+
+edit_monitor() {
+    local input
+    printf '\nMonitor connector: "auto" picks the connected monitor with the highest refresh rate.\n'
+    printf 'Detected connectors: %s\n' "$(drm_connectors)"
+    read -r -p "New value [$STEAM_GAMESCOPE_OUTPUT] (Enter = keep): " input || { printf '\n'; return; }
+    [[ -z "$input" ]] && return
+    if [[ "$input" != "auto" && ! "$input" =~ ^[A-Za-z0-9_.-]+$ ]]; then
+        printf 'Invalid connector: %s (examples: DP-1, DP-2, HDMI-A-1, or auto)\n' "$input"
+        return
+    fi
+    save_setting STEAM_GAMESCOPE_OUTPUT "$input"
+    STEAM_GAMESCOPE_OUTPUT=$input
+}
+
+edit_resolution() {
+    local input
+    printf '\nResolution: "auto" uses the monitor preferred mode (e.g. 2560x1440).\n'
+    read -r -p "New value [$STEAM_GAMESCOPE_MODE] (Enter = keep): " input || { printf '\n'; return; }
+    [[ -z "$input" ]] && return
+    if [[ "$input" != "auto" && ! "$input" =~ ^[0-9]+x[0-9]+$ ]]; then
+        printf 'Invalid resolution: %s (expected WIDTHxHEIGHT or auto)\n' "$input"
+        return
+    fi
+    save_setting STEAM_GAMESCOPE_MODE "$input"
+    STEAM_GAMESCOPE_MODE=$input
+}
+
+edit_refresh() {
+    local input
+    printf '\nRefresh rate: "auto" uses the monitor maximum from EDID (e.g. 144 or 165).\n'
+    read -r -p "New value [$STEAM_GAMESCOPE_REFRESH] (Enter = keep): " input || { printf '\n'; return; }
+    [[ -z "$input" ]] && return
+    if [[ "$input" != "auto" && ! "$input" =~ ^[0-9]+([.][0-9]+)?$ ]]; then
+        printf 'Invalid refresh rate: %s (expected a number or auto)\n' "$input"
+        return
+    fi
+    save_setting STEAM_GAMESCOPE_REFRESH "$input"
+    STEAM_GAMESCOPE_REFRESH=$input
+}
+
+edit_log() {
+    local input
+    printf '\nLog file path, or "none" to disable logging.\n'
+    read -r -p "New value [$STEAM_GAMESCOPE_LOG] (Enter = keep): " input || { printf '\n'; return; }
+    [[ -z "$input" ]] && return
+    save_setting STEAM_GAMESCOPE_LOG "$input"
+    STEAM_GAMESCOPE_LOG=$input
+}
+
+edit_extra_args() {
+    local input
+    printf '\nExtra gamescope arguments, space-separated (no quotes needed; e.g. --mangoapp --hdr-enabled).\n'
+    read -r -p "New value [${STEAM_GAMESCOPE_EXTRA_ARGS:-(empty)}] (Enter = keep, '-' = clear): " input || { printf '\n'; return; }
+    [[ -z "$input" ]] && return
+    [[ "$input" == "-" ]] && input=""
+    save_setting STEAM_GAMESCOPE_EXTRA_ARGS "$input"
+    STEAM_GAMESCOPE_EXTRA_ARGS=$input
+}
+
+choose_steam() {
+    local flatpak_state native_state native_cmd choice cmd args
+    if flatpak_steam_installed; then flatpak_state="installed"; else flatpak_state="not installed"; fi
+    native_cmd=$(native_steam_cmd || true)
+    if [[ -n "$native_cmd" ]]; then native_state="installed: $native_cmd"; else native_state="not installed"; fi
+    printf '\nSteam launcher (current: %s)\n' "$(steam_mode_label)"
+    printf '  1) flatpak  (%s)\n' "$flatpak_state"
+    printf '  2) native   (%s)\n' "$native_state"
+    printf '  3) auto     (detect at startup)\n'
+    read -r -p "Choice [1-3] (Enter = keep): " choice || { printf '\n'; return; }
+    case "$choice" in
+        "")
+            return
+            ;;
+        1)
+            cmd="flatpak run com.valvesoftware.Steam"
+            args="-gamepadui -steamos3"
+            if ! flatpak_steam_installed; then
+                printf 'Note: Flatpak com.valvesoftware.Steam does not seem to be installed.\n'
+            fi
+            ;;
+        2)
+            cmd=${native_cmd:-steam}
+            args="-gamepadui"
+            if [[ -z "$native_cmd" ]]; then
+                printf 'Note: native Steam does not seem to be installed.\n'
+            fi
+            ;;
+        3)
+            cmd="auto"
+            args=""
+            ;;
+        *)
+            printf 'Invalid choice: %s\n' "$choice"
+            return
+            ;;
+    esac
+    save_setting STEAM_CMD "$cmd"
+    save_setting STEAM_ARGS "$args"
+    STEAM_CMD=$cmd
+    STEAM_ARGS=$args
+}
+
+# ---------------------------------------------------------------------------
+# Main loop
+# ---------------------------------------------------------------------------
+while true; do
+    print_menu
+    read -r -p "Change which setting? [1-12/q] " choice || { printf '\n'; break; }
+    choice=${choice//[[:space:]]/}
+    case "$choice" in
+        1)  edit_monitor ;;
+        2)  edit_resolution ;;
+        3)  edit_refresh ;;
+        4)  edit_toggle STEAM_GAMESCOPE_ADAPTIVE_SYNC "Adaptive sync" "$STEAM_GAMESCOPE_ADAPTIVE_SYNC" STEAM_GAMESCOPE_ADAPTIVE_SYNC ;;
+        5)  edit_toggle STEAM_GAMESCOPE_HDR "HDR" "$STEAM_GAMESCOPE_HDR" STEAM_GAMESCOPE_HDR ;;
+        6)  edit_toggle STEAM_GAMESCOPE_MANGOAPP "MangoHud overlay" "$STEAM_GAMESCOPE_MANGOAPP" STEAM_GAMESCOPE_MANGOAPP ;;
+        7)  edit_toggle STEAM_GAMESCOPE_DEBUG_HUD "gamescope debug HUD" "$STEAM_GAMESCOPE_DEBUG_HUD" STEAM_GAMESCOPE_DEBUG_HUD ;;
+        8)  edit_toggle STEAM_GAMESCOPE_INHIBIT "Inhibit idle/sleep" "$STEAM_GAMESCOPE_INHIBIT" STEAM_GAMESCOPE_INHIBIT ;;
+        9)  edit_toggle STEAM_GAMESCOPE_RETURN_TO_PREVIOUS "Return to desktop" "$STEAM_GAMESCOPE_RETURN_TO_PREVIOUS" STEAM_GAMESCOPE_RETURN_TO_PREVIOUS ;;
+        10) edit_log ;;
+        11) edit_extra_args ;;
+        12) choose_steam ;;
+        q|Q|quit|exit) break ;;
+        *) printf '\nInvalid choice: %s\n' "$choice" ;;
+    esac
+done
