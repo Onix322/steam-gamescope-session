@@ -17,7 +17,14 @@
 
 set -uo pipefail
 
-log() { printf '[steam-gamescope] %s\n' "$*" >&2; }
+log() {
+    printf '[steam-gamescope] %s\n' "$*" >&2
+    # Also keep launcher messages in the session log (when enabled), so
+    # return/exit decisions can be verified afterwards.
+    if [[ -n "${LOG_FILE:-}" ]]; then
+        printf '[steam-gamescope] %s\n' "$*" >> "$LOG_FILE" 2>/dev/null || true
+    fi
+}
 die() { log "Error: $*"; exit 1; }
 
 usage() {
@@ -43,6 +50,22 @@ EOF
 CONFIG_SYSTEM=/etc/steam-gamescope-session.conf
 CONFIG_USER="${XDG_CONFIG_HOME:-$HOME/.config}/steam-gamescope-session.conf"
 
+# Remember how the launcher was started before overriding the session
+# variables below. A display manager sets wayland/x11; a manual login on a
+# text TTY has type "tty". Used to decide whether a normal exit should switch
+# back to another graphical session.
+ORIG_SESSION_TYPE=${XDG_SESSION_TYPE:-}
+
+# Manual TTY launch vs display-manager entry. Display managers set
+# wayland/x11; a login on a text console sets "tty". If the variable is
+# missing, a controlling terminal is a good fallback indicator.
+MANUAL_TTY=0
+if [[ "$ORIG_SESSION_TYPE" == "tty" ]]; then
+    MANUAL_TTY=1
+elif [[ -z "$ORIG_SESSION_TYPE" && -t 0 && -t 1 ]]; then
+    MANUAL_TTY=1
+fi
+
 [[ -r "$CONFIG_SYSTEM" ]] && . "$CONFIG_SYSTEM"
 [[ -r "$CONFIG_USER" ]] && . "$CONFIG_USER"
 
@@ -53,6 +76,7 @@ STEAM_GAMESCOPE_ADAPTIVE_SYNC=${STEAM_GAMESCOPE_ADAPTIVE_SYNC:-1}
 STEAM_GAMESCOPE_HDR=${STEAM_GAMESCOPE_HDR:-0}
 STEAM_GAMESCOPE_EXTRA_ARGS=${STEAM_GAMESCOPE_EXTRA_ARGS:-}
 STEAM_GAMESCOPE_SDL_VIDEO_DRIVER=${STEAM_GAMESCOPE_SDL_VIDEO_DRIVER:-}
+STEAM_GAMESCOPE_STEAMOS_MODE=${STEAM_GAMESCOPE_STEAMOS_MODE:-1}
 STEAM_GAMESCOPE_MANGOAPP=${STEAM_GAMESCOPE_MANGOAPP:-0}
 STEAM_GAMESCOPE_DEBUG_HUD=${STEAM_GAMESCOPE_DEBUG_HUD:-0}
 STEAM_GAMESCOPE_INHIBIT=${STEAM_GAMESCOPE_INHIBIT:-1}
@@ -75,11 +99,29 @@ if [[ -z "${STEAM_CMD:-}" || "${STEAM_CMD}" == "auto" ]]; then
     fi
 fi
 if [[ -z "${STEAM_ARGS:-}" ]]; then
-    # -gamepadui alone starts Big Picture; -steamos3 is intentionally not
-    # added because it expects SteamOS services that do not exist on a
-    # regular distribution (see README, "SteamOS mode and the overlay").
     STEAM_ARGS="-gamepadui"
 fi
+
+# STEAM_GAMESCOPE_STEAMOS_MODE=1 (recommended): add -steamos3 so Steam's
+# built-in "Switch to Desktop" calls steamos-session-select. It also switches
+# Steam into Deck/Game Mode, which hides some desktop-oriented settings.
+# 0: keep -gamepadui only and use the "Switch to Desktop" non-Steam shortcut.
+read -r -a _steam_args_tmp <<< "$STEAM_ARGS"
+_steam_args_new=()
+_has_steamos3=0
+for _arg in "${_steam_args_tmp[@]}"; do
+    if [[ "$_arg" == "-steamos3" ]]; then
+        _has_steamos3=1
+        [[ "$STEAM_GAMESCOPE_STEAMOS_MODE" == "1" ]] && _steam_args_new+=( "$_arg" )
+    else
+        _steam_args_new+=( "$_arg" )
+    fi
+done
+if [[ "$STEAM_GAMESCOPE_STEAMOS_MODE" == "1" ]] && (( ! _has_steamos3 )); then
+    _steam_args_new+=( "-steamos3" )
+fi
+STEAM_ARGS="${_steam_args_new[*]}"
+unset _steam_args_tmp _steam_args_new _has_steamos3 _arg
 
 MODE=run
 case "${1:-}" in
@@ -309,10 +351,16 @@ do_check() {
     printf '  output=%s mode=%s refresh=%s adaptive_sync=%s hdr=%s\n' \
         "$STEAM_GAMESCOPE_OUTPUT" "$STEAM_GAMESCOPE_MODE" "$STEAM_GAMESCOPE_REFRESH" \
         "$STEAM_GAMESCOPE_ADAPTIVE_SYNC" "$STEAM_GAMESCOPE_HDR"
-    printf '  inhibit=%s return_to_previous=%s mangoapp=%s debug_hud=%s\n' \
+    printf '  inhibit=%s return_to_previous=%s steam_os_mode=%s mangoapp=%s debug_hud=%s\n' \
         "$STEAM_GAMESCOPE_INHIBIT" "$STEAM_GAMESCOPE_RETURN_TO_PREVIOUS" \
-        "$STEAM_GAMESCOPE_MANGOAPP" "$STEAM_GAMESCOPE_DEBUG_HUD"
-    printf '  log=%s\n\n' "$STEAM_GAMESCOPE_LOG"
+        "$STEAM_GAMESCOPE_STEAMOS_MODE" "$STEAM_GAMESCOPE_MANGOAPP" "$STEAM_GAMESCOPE_DEBUG_HUD"
+    printf '  log=%s\n' "$STEAM_GAMESCOPE_LOG"
+    if (( MANUAL_TTY )); then
+        printf '  launch=manual TTY  auto_return=disabled (stays on this console)\n\n'
+    else
+        printf '  launch=display manager  auto_return=%s\n\n' \
+            "$([[ "$STEAM_GAMESCOPE_RETURN_TO_PREVIOUS" == "1" ]] && echo enabled || echo disabled)"
+    fi
 
     printf '%s\n' '--- DRM monitors ---'
     all=$(list_connectors)
@@ -425,6 +473,16 @@ do_check() {
             c_ok "Switch to Desktop helper: $(command -v steamos-session-select)"
         else
             c_warn "Switch to Desktop helper missing (run ./install.sh)"
+        fi
+
+        if [[ "${_steam_cmd[0]}" == "flatpak" ]]; then
+            if command -v flatpak >/dev/null 2>&1 && \
+                flatpak ps --columns=application 2>/dev/null | grep -qx 'com.valvesoftware.Steam'; then
+                c_warn "Steam is already running — close it before starting the gamescope session"
+            fi
+        elif pgrep -u "$(id -u)" -x steam >/dev/null 2>&1 || \
+            pgrep -u "$(id -u)" -f 'steamwebhelper' >/dev/null 2>&1; then
+            c_warn "Steam is already running — close it before starting the gamescope session"
         fi
     else
         c_err "Steam command not found: '$STEAM_CMD'"
@@ -596,6 +654,24 @@ if [[ "${STEAM_CMD_ARR[0]}" == "flatpak" ]] && [[ "$MODE" == "run" ]]; then
         die "Flatpak com.valvesoftware.Steam is not installed (flatpak install flathub com.valvesoftware.Steam)."
 fi
 
+# Steam is single-instance: if it is already running in another session
+# (for example Plasma on tty7), `flatpak run`/`steam` just activates that
+# instance and exits. gamescope then closes immediately and it looks like the
+# session "jumped" back to the desktop. Refuse up front instead.
+steam_is_running() {
+    if [[ "${STEAM_CMD_ARR[0]}" == "flatpak" ]]; then
+        command -v flatpak >/dev/null 2>&1 && \
+            flatpak ps --columns=application 2>/dev/null | grep -qx 'com.valvesoftware.Steam'
+        return
+    fi
+    pgrep -u "$(id -u)" -x steam >/dev/null 2>&1 && return 0
+    pgrep -u "$(id -u)" -f 'steamwebhelper' >/dev/null 2>&1
+}
+
+if [[ "$MODE" == "run" ]] && steam_is_running; then
+    die "Steam is already running in another session. Close Steam (or log out of the desktop session) before starting steam-gamescope-session; otherwise Steam just activates the existing instance and gamescope exits immediately."
+fi
+
 if [[ "$STEAM_GAMESCOPE_MANGOAPP" == "1" ]] && ! command -v mangoapp >/dev/null 2>&1; then
     die "STEAM_GAMESCOPE_MANGOAPP=1, but mangoapp is not installed (sudo pacman -S mangohud)."
 fi
@@ -681,6 +757,14 @@ if [[ -n "$PREV" ]]; then
     if [[ "$PREV_TTY" =~ ^tty([0-9]+)$ ]]; then
         PREV_TTY_NUM=${BASH_REMATCH[1]}
     fi
+fi
+
+# Marker written by steamos-session-select ("Switch to Desktop"). It forces
+# the automatic return even for a manual TTY launch; a normal Steam exit from
+# a TTY stays on that console.
+RETURN_MARKER="${XDG_RUNTIME_DIR:-/tmp}/steam-gamescope-return"
+if [[ "$MODE" == "run" ]]; then
+    rm -f "$RETURN_MARKER"
 fi
 
 # Lock: one gamescope session at a time.
@@ -776,18 +860,38 @@ if (( RC != 0 && RC != 130 && RC != 143 )); then
     log "Return to Plasma with Ctrl+Alt+F2 (or the graphical session's TTY)."
 fi
 
+# "Switch to Desktop" from Big Picture sets this marker through
+# steamos-session-select. It overrides the manual-TTY rule.
+FORCE_RETURN=0
+if [[ -f "$RETURN_MARKER" ]]; then
+    FORCE_RETURN=1
+    rm -f "$RETURN_MARKER"
+    log "Switch to Desktop requested — forcing return to the graphical session."
+fi
+
 # Best-effort return to the graphical session, only on a normal exit.
-if [[ "$STEAM_GAMESCOPE_RETURN_TO_PREVIOUS" == "1" && -n "$PREV_SID" ]] \
+# When the launcher was started manually from a text console, stay there:
+# switching the user away from the TTY they explicitly chose is surprising.
+# Display-manager entries (XDG_SESSION_TYPE=wayland/x11) still return, and
+# "Switch to Desktop" forces the return in both cases.
+if [[ -n "$PREV_SID" ]] \
+    && { (( FORCE_RETURN )) || [[ "$STEAM_GAMESCOPE_RETURN_TO_PREVIOUS" == "1" ]]; } \
     && (( RC == 0 || RC == 130 || RC == 143 )); then
-    log "Returning to graphical session $PREV_SID${PREV_TTY:+ ($PREV_TTY)}..."
-    if command -v loginctl >/dev/null 2>&1 && \
-        timeout 3 loginctl activate "$PREV_SID" >/dev/null 2>&1; then
-        exit "$RC"
+    if (( MANUAL_TTY && ! FORCE_RETURN )); then
+        log "Manual TTY launch — staying on this console. Press Ctrl+Alt+F${PREV_TTY_NUM:-2} for the graphical session."
+    else
+        log "Returning to graphical session $PREV_SID${PREV_TTY:+ ($PREV_TTY)}..."
+        if command -v loginctl >/dev/null 2>&1 && \
+            timeout 3 loginctl activate "$PREV_SID" >/dev/null 2>&1; then
+            exit "$RC"
+        fi
+        if [[ -n "$PREV_TTY_NUM" ]] && command -v chvt >/dev/null 2>&1; then
+            timeout 1 chvt "$PREV_TTY_NUM" >/dev/null 2>&1 || true
+        fi
+        log "Could not return automatically. Press Ctrl+Alt+F${PREV_TTY_NUM:-2} for the graphical session."
     fi
-    if [[ -n "$PREV_TTY_NUM" ]] && command -v chvt >/dev/null 2>&1; then
-        timeout 1 chvt "$PREV_TTY_NUM" >/dev/null 2>&1 || true
-    fi
-    log "Could not return automatically. Press Ctrl+Alt+F${PREV_TTY_NUM:-2} for the graphical session."
+elif (( FORCE_RETURN )); then
+    log "Switch to Desktop requested, but no other graphical session is active; the login manager should appear."
 elif [[ -n "$PREV_SID" ]]; then
     log "Not returning automatically to the graphical session (exit code $RC or disabled). Press Ctrl+Alt+F${PREV_TTY_NUM:-2} for Plasma."
 fi

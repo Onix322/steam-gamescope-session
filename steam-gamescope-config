@@ -38,7 +38,7 @@ esac
 # ---------------------------------------------------------------------------
 unset STEAM_GAMESCOPE_OUTPUT STEAM_GAMESCOPE_MODE STEAM_GAMESCOPE_REFRESH \
       STEAM_GAMESCOPE_ADAPTIVE_SYNC STEAM_GAMESCOPE_HDR STEAM_GAMESCOPE_EXTRA_ARGS \
-      STEAM_GAMESCOPE_SDL_VIDEO_DRIVER \
+      STEAM_GAMESCOPE_SDL_VIDEO_DRIVER STEAM_GAMESCOPE_STEAMOS_MODE \
       STEAM_GAMESCOPE_MANGOAPP STEAM_GAMESCOPE_DEBUG_HUD STEAM_GAMESCOPE_INHIBIT \
       STEAM_GAMESCOPE_RETURN_TO_PREVIOUS STEAM_GAMESCOPE_LOG STEAM_CMD STEAM_ARGS
 
@@ -52,6 +52,7 @@ STEAM_GAMESCOPE_ADAPTIVE_SYNC=${STEAM_GAMESCOPE_ADAPTIVE_SYNC:-1}
 STEAM_GAMESCOPE_HDR=${STEAM_GAMESCOPE_HDR:-0}
 STEAM_GAMESCOPE_EXTRA_ARGS=${STEAM_GAMESCOPE_EXTRA_ARGS:-}
 STEAM_GAMESCOPE_SDL_VIDEO_DRIVER=${STEAM_GAMESCOPE_SDL_VIDEO_DRIVER:-}
+STEAM_GAMESCOPE_STEAMOS_MODE=${STEAM_GAMESCOPE_STEAMOS_MODE:-1}
 STEAM_GAMESCOPE_MANGOAPP=${STEAM_GAMESCOPE_MANGOAPP:-0}
 STEAM_GAMESCOPE_DEBUG_HUD=${STEAM_GAMESCOPE_DEBUG_HUD:-0}
 STEAM_GAMESCOPE_INHIBIT=${STEAM_GAMESCOPE_INHIBIT:-1}
@@ -73,6 +74,7 @@ KEYS=(
     STEAM_GAMESCOPE_LOG
     STEAM_GAMESCOPE_EXTRA_ARGS
     STEAM_GAMESCOPE_SDL_VIDEO_DRIVER
+    STEAM_GAMESCOPE_STEAMOS_MODE
     STEAM_CMD
     STEAM_ARGS
 )
@@ -243,7 +245,8 @@ print_menu() {
     printf '  %2d) %-24s %s\n' 10 "Log file"             "$STEAM_GAMESCOPE_LOG"
     printf '  %2d) %-24s %s\n' 11 "Extra gamescope args" "$extra"
     printf '  %2d) %-24s %s\n' 12 "SDL video driver"     "${STEAM_GAMESCOPE_SDL_VIDEO_DRIVER:-(default)}"
-    printf '  %2d) %-24s %s\n' 13 "Steam launcher"       "$(steam_mode_label)"
+    printf '  %2d) %-24s %s\n' 13 "SteamOS mode"         "$(onoff "$STEAM_GAMESCOPE_STEAMOS_MODE") (recommended)"
+    printf '  %2d) %-24s %s\n' 14 "Steam launcher"       "$(steam_mode_label)"
     printf '\n  save)       write pending changes and return to this menu\n'
     printf '  quit)       exit without saving pending changes\n'
     printf '  quit-save)  write pending changes and exit\n'
@@ -433,7 +436,7 @@ choose_steam() {
 # ---------------------------------------------------------------------------
 while true; do
     print_menu
-    read -r -p "Change setting [1-13], save, quit, quit-save: " choice || { printf '\n'; break; }
+    read -r -p "Change setting [1-14], save, quit, quit-save: " choice || { printf '\n'; break; }
     choice=$(trim "$choice")
     choice=${choice,,}
     case "$choice" in
@@ -449,7 +452,8 @@ while true; do
         10) edit_log ;;
         11) edit_extra_args ;;
         12) edit_sdl_video_driver ;;
-        13) choose_steam ;;
+        13) edit_boolean STEAM_GAMESCOPE_STEAMOS_MODE "SteamOS mode (-steamos3, recommended for Switch to Desktop)" STEAM_GAMESCOPE_STEAMOS_MODE ;;
+        14) choose_steam ;;
         save|s)
             save_changes
             ;;

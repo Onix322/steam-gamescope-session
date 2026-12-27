@@ -25,7 +25,11 @@ Flatpak or native Steam.
 - installs a `steamos-session-select` helper so Steam's **Switch to Desktop**
   closes the Steam session and returns to the login screen / session manager
   (where you can choose Plasma) when no other graphical session is active —
-  otherwise the existing session is restored; also works for Flatpak Steam.
+  otherwise the existing session is restored; also works for Flatpak Steam;
+- provides an optional `STEAM_GAMESCOPE_STEAMOS_MODE` setting: with `1`
+  (recommended for the native Switch to Desktop action) Steam gets
+  `-steamos3`; with `0` the installed **Switch to Desktop** non-Steam shortcut
+  is used instead.
 
 ## Requirements
 
@@ -45,7 +49,8 @@ Flatpak or native Steam.
 | --- | --- |
 | `steam-gamescope-session` | main script (starts the session) |
 | `steam-gamescope-config` | interactive terminal configurator (change settings) |
-| `steamos-session-select` | helper for Steam's "Switch to Desktop" (shuts Steam down cleanly) |
+| `scripts/steamos-session-select` | helper for Steam's "Switch to Desktop" (shuts Steam down cleanly) |
+| `scripts/steam-gamescope-switch-desktop` | entry point for the optional non-Steam "Switch to Desktop" shortcut |
 | `config.example.conf` | example user configuration |
 | `install.sh` | installs to `/usr/local/bin` and the Flatpak Steam helper directory, detects/selects Flatpak or native Steam, checks dependencies |
 | `uninstall.sh` | removes the installed files (optionally purges config and log) |
@@ -205,37 +210,43 @@ settings are kept. You can also edit those two lines by hand. If `STEAM_CMD`
 is omitted or set to `auto`, the script auto-detects at startup (Flatpak
 first, then native).
 
-`./install.sh` also installs `/usr/local/bin/steamos-session-select` for
-native Steam and, when Flatpak Steam is selected, a copy in
+`./install.sh` also installs `/usr/local/bin/steamos-session-select` and
+`/usr/local/bin/steam-gamescope-switch-desktop` for native Steam and, when
+Flatpak Steam is selected, copies in
 `~/.var/app/com.valvesoftware.Steam/.local/bin/` (the app's `~/.local/bin`
-inside the sandbox). The launcher adds that directory to the Flatpak
+inside the sandbox). It also creates the convenience symlink
+`~/.var/app/com.valvesoftware.Steam/switch-to-desktop` and a
+`Switch to Desktop` `.desktop` entry so the shortcut can be added to Steam
+without `-steamos3`. The launcher adds the Flatpak helper directory to the
 sandbox `PATH` with `--env=PATH=...`, because the Flatpak sandbox cannot see
 host `/usr/local/bin`.
 
 ## SteamOS mode and the overlay
 
-The default `STEAM_ARGS` is `-gamepadui` only. `-gamepadui` starts Steam's
-Big Picture interface on a regular desktop Linux system.
+`STEAM_ARGS` normally contains `-gamepadui`, which starts Steam's Big Picture
+interface on a regular desktop Linux system. The launcher also manages
+`-steamos3` through `STEAM_GAMESCOPE_STEAMOS_MODE`:
 
-Do **not** add `-steamos3` on a non-SteamOS machine. That flag tells Steam it
-is running on SteamOS / Steam Deck Game Mode, so Steam expects services such
-as `SteamOSManager`, `steamos-mandatory-update`, and `steamos-select-branch`
-that do not exist here. The session log then fills with errors like
-`SteamOSManager: daemon not present` and `steamos-select-branch: command not
-found`, and Steam switches to Deck-specific UI and behavior:
+- `STEAM_GAMESCOPE_STEAMOS_MODE=1` (default, recommended for the native
+  Switch to Desktop action): adds `-steamos3`. Steam then runs in
+  SteamOS / Deck Game Mode, so it expects `SteamOSManager`,
+  `steamos-mandatory-update`, `steamos-select-branch`, etc. The session log
+  shows harmless "not found" messages, and:
+  - some regular Steam settings are hidden or replaced by Deck-only options;
+  - the in-game overlay and the Steam / Xbox guide button may take SteamOS
+    code paths (test after changing this);
+  - Steam's built-in **Switch to Desktop** works and calls
+    `steamos-session-select`.
+- `STEAM_GAMESCOPE_STEAMOS_MODE=0`: removes `-steamos3`, keeps full desktop
+  Steam settings, and requires the installed **Switch to Desktop** non-Steam
+  shortcut instead.
 
-- some regular Steam settings are hidden or replaced by Deck-only options;
-- the in-game overlay and the Steam / Xbox guide button can stop working or
-  take broken SteamOS code paths;
-- session actions such as Switch to Desktop fall back to legacy paths.
-
-If you previously installed with an older version, check your config and
-remove `-steamos3` from `STEAM_ARGS`:
+Change it with:
 
 ```bash
-steam-gamescope-config          # option for the Steam launcher
+steam-gamescope-config          # option 13, SteamOS mode
 # or edit ~/.config/steam-gamescope-session.conf:
-STEAM_ARGS="-gamepadui"
+STEAM_GAMESCOPE_STEAMOS_MODE=1
 ```
 
 Keep in mind that Big Picture itself does not show every desktop Steam
@@ -353,6 +364,10 @@ STEAM_GAMESCOPE_DEBUG_HUD=1
 STEAM_GAMESCOPE_INHIBIT=0
 STEAM_GAMESCOPE_RETURN_TO_PREVIOUS=0
 
+# SteamOS mode: 1 adds -steamos3 (native Switch to Desktop, recommended),
+# 0 keeps full desktop Steam settings and uses the non-Steam shortcut
+STEAM_GAMESCOPE_STEAMOS_MODE=1
+
 # no log
 STEAM_GAMESCOPE_LOG=none
 
@@ -382,15 +397,35 @@ when you close Steam you return to the login screen (unless another graphical
 session for your user is still active; then that session is restored
 automatically).
 
-Steam's **Switch to Desktop** button normally runs `steamos-session-select`,
-which does not exist on distributions other than SteamOS. The installed helper
-handles that call by sending a shutdown request through Steam's command pipe
-(with `steam -shutdown` as fallback), which ends the gamescope session and
-brings the display manager/login screen back so you can choose Plasma (or
-another desktop session). If another graphical session is still active for
-your user, the launcher returns to that session instead; set
-`STEAM_GAMESCOPE_RETURN_TO_PREVIOUS=0` (or option 9 in `steam-gamescope-config`)
-to always return to the login screen.
+Steam's **Switch to Desktop** button runs `steamos-session-select`, which does
+not exist on distributions other than SteamOS. The installed helper handles
+that call by sending a shutdown request through Steam's command pipe (with
+`steam -shutdown` as fallback), which ends the gamescope session and brings
+the display manager/login screen back so you can choose Plasma (or another
+desktop session). If another graphical session is still active for your user,
+the launcher returns to that session instead. This automatic return only
+happens when the session was started from a display-manager entry: a manual
+launch from a text TTY stays on that TTY. Set
+`STEAM_GAMESCOPE_RETURN_TO_PREVIOUS=0` (or option 9 in
+`steam-gamescope-config`) to disable the automatic return entirely.
+
+### SteamOS mode (`-steamos3`)
+
+`STEAM_GAMESCOPE_STEAMOS_MODE` controls the Steam arguments:
+
+- `1` (default, recommended for the native action): the launcher adds
+  `-steamos3`. Steam's built-in **Switch to Desktop** then calls
+  `steamos-session-select` and the helper/marker path works. Steam runs in
+  Deck/Game Mode, so some desktop-oriented settings are hidden and it logs
+  missing SteamOS services (harmless).
+- `0`: the launcher removes `-steamos3` and keeps `-gamepadui` only. All
+  desktop Steam settings stay visible, but the built-in **Switch to Desktop**
+  is inert. Use the installed non-Steam shortcut instead: in Steam choose
+  *Add a Non-Steam Game* and select **Switch to Desktop** (or browse to
+  `~/switch-to-desktop` inside the Flatpak sandbox). `install.sh` creates the
+  script, symlink and `.desktop` entry; the one-time add still happens in
+  Steam. Launching that shortcut writes the return marker and shuts Steam
+  down, so the session returns to the desktop without `-steamos3`.
 
 ## Uninstall
 
@@ -428,14 +463,16 @@ to always return to the login screen.
 - **`--check` reports something missing** — follow the `[err]`/`[warn]`
   messages; install the missing packages (`gamescope`, `edid-decode`,
   `mangohud`, etc.) with your distribution's package manager.
-- **"Switch to Desktop" in Big Picture does nothing** — Steam calls
-  `steamos-session-select`, which must exist in its environment. Re-run
-  `./install.sh --steam=flatpak` (or `--steam=native`) to install/update the
-  helper, check `--check` for the "Switch to Desktop helper" line, then start
-  the session again from the login screen. The helper shuts Steam down; the
-  session then returns to the login manager (or to another active graphical
-  session). To always go back to the login manager, set
-  `STEAM_GAMESCOPE_RETURN_TO_PREVIOUS=0`.
+- **"Switch to Desktop" in Big Picture does nothing** — without `-steamos3`
+  Steam never calls `steamos-session-select`; the menu item is inert by
+  design. Use the **Switch to Desktop** non-Steam shortcut described above,
+  or start Steam with `-steamos3` (accepting Deck/Game Mode behavior). If you
+  use the shortcut and it still does not return, check `--check` for the
+  "Switch to Desktop helper" line and re-run `./install.sh --steam=flatpak`
+  (or `--steam=native`). The helper shuts Steam down and writes a marker; the
+  launcher returns to the desktop even if the session was started from a
+  manual TTY. Set `STEAM_GAMESCOPE_RETURN_TO_PREVIOUS=0` only if you want to
+  disable the normal automatic return; the shortcut still forces it.
 - **Does not return to the desktop automatically** — `loginctl activate` may
   need polkit permissions that are not available on a TTY; switch back with
   `Ctrl+Alt+F2` (or your desktop's TTY). You can disable the attempt with
@@ -443,6 +480,11 @@ to always return to the login screen.
 - **Audio / PipeWire** — start from your usual account after a normal login
   (not via `su`/`sudo`), so you have the `systemd --user` session and
   `XDG_RUNTIME_DIR`.
+- **Steam is already running** — the launcher refuses to start when another
+  Steam instance is active (for example in your Plasma session). Steam is
+  single-instance, so `flatpak run`/`steam` would only activate the existing
+  window and gamescope would exit immediately. Close Steam first, or log out
+  of the desktop session.
 - **Another session is already running** — the lock in `$XDG_RUNTIME_DIR`
   blocks a second instance; check whether a `gamescope` process was left
   running.
