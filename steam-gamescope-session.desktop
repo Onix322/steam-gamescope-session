@@ -1,0 +1,6 @@
+[Desktop Entry]
+Name=Steam Big Picture (gamescope)
+Comment=Steam Big Picture in gamescope, directly on the monitor (DRM/KMS)
+Exec=/usr/local/bin/steam-gamescope-session
+Type=Application
+DesktopNames=gamescope

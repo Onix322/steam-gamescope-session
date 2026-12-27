@@ -1,0 +1,699 @@
+#!/usr/bin/env bash
+# steam-gamescope-session
+#
+# Starts Steam Big Picture in a gamescope DRM/KMS session directly from a TTY,
+# automatically taking over the right monitor (default: the one with the
+# highest refresh rate).
+#
+# Run from a TTY (Ctrl+Alt+F3), logged in as your user:
+#   ./steam-gamescope-session              # start the session
+#   ./steam-gamescope-session --check      # full diagnostics (starts nothing)
+#   ./steam-gamescope-session --print-display
+#   ./steam-gamescope-session --dry-run    # print the command, start nothing
+#
+# Configuration: /etc/steam-gamescope-session.conf and/or
+# ~/.config/steam-gamescope-session.conf (see config.example.conf).
+
+set -uo pipefail
+
+log() { printf '[steam-gamescope] %s\n' "$*" >&2; }
+die() { log "Error: $*"; exit 1; }
+
+usage() {
+    cat <<'EOF'
+steam-gamescope-session — Steam Big Picture in gamescope DRM, from a TTY
+
+Usage:
+  steam-gamescope-session                 start the session (from an active TTY)
+  steam-gamescope-session --check         diagnostics: monitors, session, dependencies
+  steam-gamescope-session --print-display print only the selected monitor
+  steam-gamescope-session --dry-run       print the final command, start nothing
+  steam-gamescope-session -h | --help     this message
+
+Configuration: /etc/steam-gamescope-session.conf, then
+~/.config/steam-gamescope-session.conf (example: config.example.conf).
+EOF
+}
+
+# ---------------------------------------------------------------------------
+# Configuration
+# ---------------------------------------------------------------------------
+CONFIG_SYSTEM=/etc/steam-gamescope-session.conf
+CONFIG_USER="${XDG_CONFIG_HOME:-$HOME/.config}/steam-gamescope-session.conf"
+
+[[ -r "$CONFIG_SYSTEM" ]] && . "$CONFIG_SYSTEM"
+[[ -r "$CONFIG_USER" ]] && . "$CONFIG_USER"
+
+STEAM_GAMESCOPE_OUTPUT=${STEAM_GAMESCOPE_OUTPUT:-auto}
+STEAM_GAMESCOPE_MODE=${STEAM_GAMESCOPE_MODE:-auto}
+STEAM_GAMESCOPE_REFRESH=${STEAM_GAMESCOPE_REFRESH:-auto}
+STEAM_GAMESCOPE_ADAPTIVE_SYNC=${STEAM_GAMESCOPE_ADAPTIVE_SYNC:-1}
+STEAM_GAMESCOPE_HDR=${STEAM_GAMESCOPE_HDR:-0}
+STEAM_GAMESCOPE_EXTRA_ARGS=${STEAM_GAMESCOPE_EXTRA_ARGS:-}
+STEAM_GAMESCOPE_MANGOAPP=${STEAM_GAMESCOPE_MANGOAPP:-0}
+STEAM_GAMESCOPE_DEBUG_HUD=${STEAM_GAMESCOPE_DEBUG_HUD:-0}
+STEAM_GAMESCOPE_INHIBIT=${STEAM_GAMESCOPE_INHIBIT:-1}
+STEAM_GAMESCOPE_RETURN_TO_PREVIOUS=${STEAM_GAMESCOPE_RETURN_TO_PREVIOUS:-1}
+STEAM_GAMESCOPE_LOG=${STEAM_GAMESCOPE_LOG:-"${XDG_STATE_HOME:-$HOME/.local/state}/steam-gamescope/last-session.log"}
+STEAM_CMD=${STEAM_CMD:-"flatpak run com.valvesoftware.Steam"}
+STEAM_ARGS=${STEAM_ARGS:-"-gamepadui -steamos3"}
+GAMESCOPE_BIN=${GAMESCOPE_BIN:-gamescope}
+
+MODE=run
+case "${1:-}" in
+    "" ) ;;
+    --print-display|--detect) MODE=print_display ;;
+    --dry-run) MODE=dry_run ;;
+    --check|--diagnose) MODE=check ;;
+    -h|--help) usage; exit 0 ;;
+    *) die "unknown argument: $1 (see --help)" ;;
+esac
+
+# ---------------------------------------------------------------------------
+# Monitor detection (DRM sysfs + EDID)
+# ---------------------------------------------------------------------------
+# Raw EDID base block fallback: the "Display Range Limits" descriptor (tag
+# 0xFD), max/min V-rate bytes. Used only when edid-decode is missing.
+edid_max_hz_raw() {
+    local edid=$1 off tag byte max=0
+    [[ -r "$edid" ]] || return 1
+    for off in 54 72 90 108; do
+        tag=$(od -An -tu1 -j $((off + 3)) -N1 "$edid" 2>/dev/null | tr -d ' \n')
+        [[ "$tag" == "253" ]] || continue
+        byte=$(od -An -tu1 -j $((off + 6)) -N1 "$edid" 2>/dev/null | tr -d ' \n')
+        [[ "$byte" =~ ^[0-9]+$ ]] || continue
+        # 0 = "no limit" in EDID; 255 = maximum representable limit.
+        (( byte == 0 )) && byte=255
+        (( byte > max )) && max=$byte
+    done
+    (( max > 0 )) && printf '%s\n' "$max"
+}
+
+# Reads the preferred mode + max refresh + name for a connected connector.
+# Sets DISP_RES, DISP_HZ, DISP_NAME.
+read_display_info() {
+    local dir=$1 res="" max_hz="" name="" edid_out=""
+
+    DISP_RES="-"; DISP_HZ="-"; DISP_NAME="unknown"
+
+    if [[ -r "$dir/modes" ]]; then
+        # The first mode in sysfs is the monitor's preferred (native) mode.
+        res=$(head -n1 "$dir/modes" 2>/dev/null || true)
+    fi
+    [[ "$res" =~ ^[0-9]+x[0-9]+$ ]] || return 1
+    DISP_RES=$res
+
+    if [[ -r "$dir/edid" ]]; then
+        if command -v edid-decode >/dev/null 2>&1; then
+            edid_out=$(edid-decode "$dir/edid" 2>/dev/null || true)
+            name=$(printf '%s\n' "$edid_out" \
+                | sed -nE "s/.*Display Product Name: '(.*)'/\1/p" | head -n1)
+            # "Monitor ranges (Range Limits Only): 48-240 Hz V, ..."
+            max_hz=$(printf '%s\n' "$edid_out" \
+                | sed -nE 's/.*Monitor ranges.*: *[0-9]+-([0-9]+) Hz V.*/\1/p' \
+                | sort -n | tail -n1)
+            # fallback: Adaptive-Sync range "Maximum Refresh Rate: 240 Hz"
+            [[ -n "$max_hz" ]] || max_hz=$(printf '%s\n' "$edid_out" \
+                | sed -nE 's/.*Maximum Refresh Rate: ([0-9]+) Hz.*/\1/p' \
+                | sort -n | tail -n1)
+        fi
+        # Fallback (edid-decode missing or no range limits).
+        [[ -n "$max_hz" ]] || max_hz=$(edid_max_hz_raw "$dir/edid" 2>/dev/null || true)
+    fi
+
+    DISP_HZ=${max_hz:-60}
+    DISP_NAME=${name:-unknown}
+    return 0
+}
+
+# All connectors, including disconnected ones:
+#   status|connector|WxH|HZ|name|card
+list_connectors() {
+    local status_path dir base conn status
+
+    for status_path in /sys/class/drm/card*-*/status; do
+        [[ -r "$status_path" ]] || continue
+        dir=${status_path%/status}
+        base=${dir##*/}
+        [[ "$base" == *Writeback* ]] && continue
+
+        # card1-DP-1 -> DP-1
+        conn=${base#card*-}
+        status=$(<"$status_path")
+
+        if [[ "$status" == "connected" ]] && read_display_info "$dir"; then
+            printf '%s|%s|%s|%s|%s|%s\n' \
+                "$status" "$conn" "$DISP_RES" "$DISP_HZ" "$DISP_NAME" "$base"
+        else
+            [[ "$status" == "connected" ]] && status="connected(no modes)"
+            printf '%s|%s|-|-|-|%s\n' "$status" "$conn" "$base"
+        fi
+    done
+}
+
+# Connected monitors only: CONNECTOR|WxH|HZ_MAX|NAME|CARD
+detect_displays() {
+    local status conn res hz name base
+    list_connectors | while IFS='|' read -r status conn res hz name base; do
+        [[ "$status" == "connected" ]] && \
+            printf '%s|%s|%s|%s|%s\n' "$conn" "$res" "$hz" "$name" "$base"
+    done
+}
+
+# Picks the monitor: explicit override or the one with the highest refresh,
+# then the largest resolution. Result: "CONNECTOR|WxH|HZ|NAME|CARD"
+choose_display() {
+    local list conn res hz name base want
+    local best="" best_hz=-1 best_area=-1 w h area
+
+    list=$(detect_displays)
+    [[ -n "$list" ]] || die "no connected monitor found (DRM). Are you sure you are running on local hardware?"
+
+    # Explicit override: STEAM_GAMESCOPE_OUTPUT=DP-1 (also accepts card1-DP-1)
+    if [[ "$STEAM_GAMESCOPE_OUTPUT" != "auto" ]]; then
+        want=${STEAM_GAMESCOPE_OUTPUT#card*-}
+        while IFS='|' read -r conn res hz name base; do
+            if [[ "${conn,,}" == "${want,,}" ]]; then
+                printf '%s|%s|%s|%s|%s\n' "$conn" "$res" "$hz" "$name" "$base"
+                return 0
+            fi
+        done <<< "$list"
+        die "monitor '$STEAM_GAMESCOPE_OUTPUT' is not connected. Connected: $(printf '%s\n' "$list" | cut -d'|' -f1 | paste -sd, -)"
+    fi
+
+    while IFS='|' read -r conn res hz name base; do
+        [[ -n "$conn" ]] || continue
+        w=${res%x*}; h=${res#*x}
+        area=$((w * h))
+        if (( hz > best_hz || (hz == best_hz && area > best_area) )); then
+            best="$conn|$res|$hz|$name|$base"
+            best_hz=$hz
+            best_area=$area
+        fi
+    done <<< "$list"
+
+    printf '%s\n' "$best"
+}
+
+# A session that is already running gamescope is not a good return target.
+session_runs_gamescope() {
+    local sid=$1 scope pid comm
+    scope="/sys/fs/cgroup/user.slice/user-$(id -u).slice/session-${sid}.scope/cgroup.procs"
+    [[ -r "$scope" ]] || return 1
+    while read -r pid; do
+        [[ -n "$pid" ]] || continue
+        comm=$(cat "/proc/$pid/comm" 2>/dev/null || true)
+        [[ "$comm" == "gamescope"* ]] && return 0
+    done < "$scope"
+    return 1
+}
+
+# Finds a graphical session of the same user on another TTY, used to return
+# automatically after leaving Steam. Result: "SID|TTY|STATE"
+find_previous_graphical_session() {
+    command -v loginctl >/dev/null 2>&1 || return 1
+
+    local sid user type tty state class remote cur_tty desktop service prio
+    local best="" best_prio=-1
+    cur_tty=$(loginctl show-session "${XDG_SESSION_ID:-}" -p TTY --value 2>/dev/null || true)
+
+    while read -r sid; do
+        [[ "$sid" =~ ^[0-9]+$ ]] || continue
+        [[ "$sid" == "${XDG_SESSION_ID:-}" ]] && continue
+
+        user=$(loginctl show-session "$sid" -p User --value 2>/dev/null || true)
+        [[ "$user" == "$(id -u)" ]] || continue
+
+        class=$(loginctl show-session "$sid" -p Class --value 2>/dev/null || true)
+        [[ "$class" == "user" ]] || continue
+
+        remote=$(loginctl show-session "$sid" -p Remote --value 2>/dev/null || true)
+        [[ "$remote" == "no" ]] || continue
+
+        type=$(loginctl show-session "$sid" -p Type --value 2>/dev/null || true)
+        [[ "$type" == "wayland" || "$type" == "x11" ]] || continue
+
+        tty=$(loginctl show-session "$sid" -p TTY --value 2>/dev/null || true)
+        [[ -n "$tty" && "$tty" != "$cur_tty" ]] || continue
+
+        session_runs_gamescope "$sid" && continue
+
+        state=$(loginctl show-session "$sid" -p State --value 2>/dev/null || true)
+        desktop=$(loginctl show-session "$sid" -p Desktop --value 2>/dev/null || true)
+        service=$(loginctl show-session "$sid" -p Service --value 2>/dev/null || true)
+        [[ "$desktop" == "gamescope" ]] && continue
+
+        # Prefer a real desktop (KDE/GNOME/...) over a session started
+        # manually from a TTY; then sessions that are online/active.
+        prio=10
+        if [[ -n "$desktop" ]]; then
+            prio=30
+        elif [[ -n "$service" && "$service" != "login" && "$service" != "sshd" ]]; then
+            prio=20
+        fi
+        [[ "$state" == "online" || "$state" == "active" ]] && prio=$((prio + 2))
+
+        if (( prio > best_prio )); then
+            best_prio=$prio
+            best="$sid|$tty|$state"
+        fi
+    done < <(loginctl list-sessions --no-legend 2>/dev/null | awk '{print $1}')
+
+    [[ -n "$best" ]] || return 1
+    printf '%s\n' "$best"
+}
+
+# ---------------------------------------------------------------------------
+# --check: full diagnostics
+# ---------------------------------------------------------------------------
+CHECK_ERRORS=0
+CHECK_WARNINGS=0
+c_ok()   { printf '  [ok]   %s\n' "$*"; }
+c_warn() { printf '  [warn] %s\n' "$*"; CHECK_WARNINGS=$((CHECK_WARNINGS + 1)); }
+c_err()  { printf '  [err]  %s\n' "$*"; CHECK_ERRORS=$((CHECK_ERRORS + 1)); }
+c_note() { printf '  [info] %s\n' "$*"; }
+
+do_check() {
+    local all selected status conn res hz name base
+    local sel_conn="" sel_res="" sel_hz="" sel_name=""
+    local active_sid active_tty prev prev_sid prev_tty prev_state
+    local gs_ver
+
+    printf '=== steam-gamescope-session --check ===\n\n'
+
+    printf '%s\n' '--- Config ---'
+    printf '  system: %s%s\n' "$CONFIG_SYSTEM" "$([[ -r "$CONFIG_SYSTEM" ]] && echo ' (read)' || echo ' (missing)')"
+    printf '  user:   %s%s\n' "$CONFIG_USER" "$([[ -r "$CONFIG_USER" ]] && echo ' (read)' || echo ' (missing)')"
+    printf '  output=%s mode=%s refresh=%s adaptive_sync=%s hdr=%s\n' \
+        "$STEAM_GAMESCOPE_OUTPUT" "$STEAM_GAMESCOPE_MODE" "$STEAM_GAMESCOPE_REFRESH" \
+        "$STEAM_GAMESCOPE_ADAPTIVE_SYNC" "$STEAM_GAMESCOPE_HDR"
+    printf '  inhibit=%s return_to_previous=%s mangoapp=%s debug_hud=%s\n' \
+        "$STEAM_GAMESCOPE_INHIBIT" "$STEAM_GAMESCOPE_RETURN_TO_PREVIOUS" \
+        "$STEAM_GAMESCOPE_MANGOAPP" "$STEAM_GAMESCOPE_DEBUG_HUD"
+    printf '  log=%s\n\n' "$STEAM_GAMESCOPE_LOG"
+
+    printf '%s\n' '--- DRM monitors ---'
+    all=$(list_connectors)
+    if [[ -z "$all" ]]; then
+        c_err "no DRM connector found in /sys/class/drm"
+    else
+        if grep -q '^connected|' <<< "$all"; then
+            selected=$(choose_display 2>/dev/null || true)
+        fi
+        if [[ -n "${selected:-}" ]]; then
+            IFS='|' read -r sel_conn sel_res sel_hz sel_name _ <<< "$selected"
+        fi
+
+        while IFS='|' read -r status conn res hz name base; do
+            [[ -n "$conn" ]] || continue
+            if [[ "$status" == "connected" ]]; then
+                if [[ "$conn" == "$sel_conn" ]]; then
+                    printf '  [*] %-8s %-14s %-18s %s @ %s Hz  <- selected\n' \
+                        "$conn" "$res" "$name" "$res" "$hz"
+                else
+                    printf '  [ ] %-8s %-14s %-18s %s @ %s Hz\n' \
+                        "$conn" "$res" "$name" "$res" "$hz"
+                fi
+            else
+                printf '  [ ] %-8s %-14s %s\n' "$conn" "$status" "$base"
+            fi
+        done <<< "$all"
+
+        if [[ -n "${selected:-}" ]]; then
+            c_ok "selected monitor: $sel_conn ($sel_name) — $sel_res @ $sel_hz Hz"
+        else
+            c_err "could not select a monitor (none connected with a valid mode, or invalid override)"
+        fi
+    fi
+    echo
+
+    printf '%s\n' '--- Session / TTY ---'
+    if [[ -n "${XDG_SESSION_ID:-}" ]]; then
+        c_note "XDG_SESSION_ID=$XDG_SESSION_ID  type=${XDG_SESSION_TYPE:-?}  tty=$(loginctl show-session "$XDG_SESSION_ID" -p TTY --value 2>/dev/null || echo '?')  active=$(loginctl show-session "$XDG_SESSION_ID" -p Active --value 2>/dev/null || echo '?')"
+    else
+        c_warn "XDG_SESSION_ID is not set (are you in a normal logind session?)"
+    fi
+    if [[ -n "${WAYLAND_DISPLAY:-}" || -n "${DISPLAY:-}" ]]; then
+        c_err "WAYLAND_DISPLAY/DISPLAY is set (WAYLAND_DISPLAY=${WAYLAND_DISPLAY:-} DISPLAY=${DISPLAY:-}) — you are in a graphical session; start from a TTY"
+    else
+        c_ok "no WAYLAND_DISPLAY/DISPLAY (not in a graphical terminal)"
+    fi
+
+    if command -v loginctl >/dev/null 2>&1; then
+        active_sid=$(loginctl show-seat "${XDG_SEAT:-seat0}" -p ActiveSession --value 2>/dev/null || true)
+        if [[ -n "${XDG_SESSION_ID:-}" && "$active_sid" == "$XDG_SESSION_ID" ]]; then
+            if [[ -n "${WAYLAND_DISPLAY:-}" || -n "${DISPLAY:-}" ]]; then
+                c_warn "current session is active on ${XDG_SEAT:-seat0}, but already has a graphical compositor (DRM busy)"
+            else
+                c_ok "current session is active on ${XDG_SEAT:-seat0} (DRM master available)"
+            fi
+        elif [[ -n "$active_sid" ]]; then
+            active_tty=$(loginctl show-session "$active_sid" -p TTY --value 2>/dev/null || true)
+            c_err "active session on ${XDG_SEAT:-seat0} is $active_sid${active_tty:+ ($active_tty)}, not ${XDG_SESSION_ID:-?}"
+        else
+            c_warn "cannot determine the active session on ${XDG_SEAT:-seat0}"
+        fi
+
+        prev=$(find_previous_graphical_session || true)
+        if [[ -n "$prev" ]]; then
+            IFS='|' read -r prev_sid prev_tty prev_state <<< "$prev"
+            c_note "graphical session for automatic return: $prev_sid ($prev_tty, $prev_state)"
+        else
+            c_note "no other graphical session found for automatic return"
+        fi
+    fi
+
+    if [[ -d "${XDG_RUNTIME_DIR:-}" ]]; then
+        c_ok "XDG_RUNTIME_DIR=$XDG_RUNTIME_DIR"
+    else
+        c_err "XDG_RUNTIME_DIR (${XDG_RUNTIME_DIR:-unset}) does not exist — log in normally on the TTY (login), not via su"
+    fi
+    echo
+
+    printf '%s\n' '--- Dependencies ---'
+    if command -v "$GAMESCOPE_BIN" >/dev/null 2>&1; then
+        gs_ver=$("$GAMESCOPE_BIN" --version 2>&1 | sed -n 's/.*gamescope version \([^ ]*\).*/\1/p' | head -n1)
+        c_ok "$GAMESCOPE_BIN${gs_ver:+ version $gs_ver} ($(command -v "$GAMESCOPE_BIN"))"
+    else
+        c_err "$GAMESCOPE_BIN is not installed / not in PATH"
+    fi
+
+    if command -v edid-decode >/dev/null 2>&1; then
+        c_ok "edid-decode ($(command -v edid-decode))"
+    else
+        c_warn "edid-decode is missing — refresh rate comes from the raw EDID fallback, monitor name will not be shown (sudo pacman -S edid-decode)"
+    fi
+
+    read -r -a _steam_cmd <<< "$STEAM_CMD"
+    if [[ ${#_steam_cmd[@]} -gt 0 ]] && command -v "${_steam_cmd[0]}" >/dev/null 2>&1; then
+        c_ok "Steam command: $STEAM_CMD"
+        if [[ "${_steam_cmd[0]}" == "flatpak" ]]; then
+            if flatpak info com.valvesoftware.Steam >/dev/null 2>&1; then
+                c_ok "Flatpak com.valvesoftware.Steam is installed"
+            else
+                c_err "Flatpak com.valvesoftware.Steam is not installed"
+            fi
+        fi
+    else
+        c_err "Steam command not found: '$STEAM_CMD'"
+    fi
+
+    if command -v flock >/dev/null 2>&1; then
+        c_ok "flock (lock against multiple instances)"
+    else
+        c_warn "flock is missing — cannot block a second session"
+    fi
+
+    if command -v systemd-inhibit >/dev/null 2>&1; then
+        c_ok "systemd-inhibit (idle/sleep inhibition${STEAM_GAMESCOPE_INHIBIT:+; setting: $STEAM_GAMESCOPE_INHIBIT})"
+    else
+        [[ "$STEAM_GAMESCOPE_INHIBIT" == "1" ]] \
+            && c_warn "systemd-inhibit is missing — session will not inhibit sleep/idle" \
+            || c_note "systemd-inhibit is missing (inhibition is disabled anyway)"
+    fi
+
+    if command -v mangoapp >/dev/null 2>&1; then
+        c_ok "mangoapp available (MangoHud: $STEAM_GAMESCOPE_MANGOAPP)"
+    elif [[ "$STEAM_GAMESCOPE_MANGOAPP" == "1" ]]; then
+        c_err "STEAM_GAMESCOPE_MANGOAPP=1 but mangoapp is not installed (sudo pacman -S mangohud)"
+    else
+        c_note "mangoapp is missing (optional, for the FPS overlay)"
+    fi
+
+    if command -v systemctl >/dev/null 2>&1; then
+        if systemctl --user is-active --quiet pipewire 2>/dev/null; then
+            c_ok "pipewire (user) is active"
+        else
+            c_warn "pipewire (user) does not seem active — audio may be missing"
+        fi
+        if systemctl --user is-active --quiet wireplumber 2>/dev/null; then
+            c_ok "wireplumber (user) is active"
+        else
+            c_warn "wireplumber (user) does not seem active — audio may be missing"
+        fi
+    fi
+
+    echo
+    if (( CHECK_ERRORS == 0 )); then
+        printf 'Result: you can start the session (%d warnings).\n' "$CHECK_WARNINGS"
+        return 0
+    else
+        printf 'Result: cannot start now (%d errors, %d warnings).\n' \
+            "$CHECK_ERRORS" "$CHECK_WARNINGS"
+        return 1
+    fi
+}
+
+if [[ "$MODE" == "check" ]]; then
+    do_check
+    exit $?
+fi
+
+# ---------------------------------------------------------------------------
+# Monitor / mode selection
+# ---------------------------------------------------------------------------
+if (( EUID == 0 )); then
+    die "do not run with sudo/root. Run the script as your normal user, from a TTY."
+fi
+
+SELECTED=$(choose_display) || exit 1
+IFS='|' read -r CONNECTOR DETECTED_RES DETECTED_HZ DISPLAY_NAME CARD <<< "$SELECTED"
+
+# Allow resolution/refresh overrides from the config.
+RES=${STEAM_GAMESCOPE_MODE:-auto}
+[[ "$RES" == "auto" ]] && RES=$DETECTED_RES
+[[ "$RES" =~ ^[0-9]+x[0-9]+$ ]] || die "invalid STEAM_GAMESCOPE_MODE: '$RES' (e.g. 3440x1440)"
+WIDTH=${RES%x*}
+HEIGHT=${RES#*x*}
+
+HZ=${STEAM_GAMESCOPE_REFRESH:-auto}
+[[ "$HZ" == "auto" ]] && HZ=$DETECTED_HZ
+[[ "$HZ" =~ ^[0-9]+([.][0-9]+)?$ ]] || die "invalid STEAM_GAMESCOPE_REFRESH: '$HZ'"
+
+if [[ "$MODE" == "print_display" ]]; then
+    printf 'connector: %s\n' "$CONNECTOR"
+    printf 'monitor:   %s\n' "$DISPLAY_NAME"
+    printf 'mode:      %s @ %s Hz (detected max: %s Hz)\n' "$RES" "$HZ" "$DETECTED_HZ"
+    printf 'card:      /sys/class/drm/%s\n' "$CARD"
+    exit 0
+fi
+
+# ---------------------------------------------------------------------------
+# Preflight: gamescope needs DRM master, so it needs the active session on a
+# local TTY. From a graphical terminal (KDE/Wayland/X11) it would only run
+# nested in a window and would not take over the monitor.
+# ---------------------------------------------------------------------------
+if [[ "$MODE" == "run" ]]; then
+    if [[ -n "${WAYLAND_DISPLAY:-}" || -n "${DISPLAY:-}" ]]; then
+        log "You are running from a graphical session (WAYLAND_DISPLAY/DISPLAY is set)."
+        log "gamescope cannot take over the monitor from here — it would only run in a window."
+        log "Switch to a TTY: Ctrl+Alt+F3, log in, then run: $0"
+        exit 1
+    fi
+
+    if command -v loginctl >/dev/null 2>&1 && [[ -n "${XDG_SESSION_ID:-}" ]]; then
+        SEAT=${XDG_SEAT:-seat0}
+        ACTIVE_SID=$(loginctl show-seat "$SEAT" -p ActiveSession --value 2>/dev/null || true)
+        if [[ -n "$ACTIVE_SID" && "$ACTIVE_SID" != "$XDG_SESSION_ID" ]]; then
+            ACTIVE_TTY=$(loginctl show-session "$ACTIVE_SID" -p TTY --value 2>/dev/null || true)
+            log "The active session on $SEAT is $ACTIVE_SID${ACTIVE_TTY:+ ($ACTIVE_TTY)}, not this one ($XDG_SESSION_ID)."
+            log "Log in on a free TTY (Ctrl+Alt+F3) and run the script from there."
+            exit 1
+        fi
+    fi
+fi
+
+# ---------------------------------------------------------------------------
+# Dependencies
+# ---------------------------------------------------------------------------
+command -v "$GAMESCOPE_BIN" >/dev/null 2>&1 || die "cannot find '$GAMESCOPE_BIN' in PATH."
+command -v edid-decode >/dev/null 2>&1 || \
+    log "Warning: edid-decode is missing; using the raw EDID fallback for refresh rate."
+
+read -r -a STEAM_CMD_ARR <<< "$STEAM_CMD"
+read -r -a STEAM_ARGS_ARR <<< "$STEAM_ARGS"
+[[ ${#STEAM_CMD_ARR[@]} -gt 0 ]] || die "STEAM_CMD is empty."
+command -v "${STEAM_CMD_ARR[0]}" >/dev/null 2>&1 || die "cannot find Steam command: '${STEAM_CMD_ARR[0]}'."
+
+if [[ "${STEAM_CMD_ARR[0]}" == "flatpak" ]] && [[ "$MODE" == "run" ]]; then
+    flatpak info com.valvesoftware.Steam >/dev/null 2>&1 || \
+        die "Flatpak com.valvesoftware.Steam is not installed (flatpak install flathub com.valvesoftware.Steam)."
+fi
+
+if [[ "$STEAM_GAMESCOPE_MANGOAPP" == "1" ]] && ! command -v mangoapp >/dev/null 2>&1; then
+    die "STEAM_GAMESCOPE_MANGOAPP=1, but mangoapp is not installed (sudo pacman -S mangohud)."
+fi
+
+# Session variables needed by Steam/Flatpak when starting from a clean TTY.
+export XDG_SESSION_TYPE=wayland
+export XDG_CURRENT_DESKTOP=gamescope
+if [[ "$MODE" == "run" ]]; then
+    export XDG_RUNTIME_DIR=${XDG_RUNTIME_DIR:-/run/user/$(id -u)}
+    [[ -d "$XDG_RUNTIME_DIR" ]] || die "XDG_RUNTIME_DIR ($XDG_RUNTIME_DIR) does not exist. Log in normally on the TTY (login), not via su."
+fi
+
+# ---------------------------------------------------------------------------
+# Build the final command
+# ---------------------------------------------------------------------------
+GAMESCOPE_ARGS=(
+    --backend drm
+    -O "$CONNECTOR"
+    -W "$WIDTH"
+    -H "$HEIGHT"
+    -r "$HZ"
+    -e
+)
+[[ "$STEAM_GAMESCOPE_ADAPTIVE_SYNC" == "1" ]] && GAMESCOPE_ARGS+=(--adaptive-sync)
+[[ "$STEAM_GAMESCOPE_HDR" == "1" ]] && GAMESCOPE_ARGS+=(--hdr-enabled)
+[[ "$STEAM_GAMESCOPE_MANGOAPP" == "1" ]] && GAMESCOPE_ARGS+=(--mangoapp)
+[[ "$STEAM_GAMESCOPE_DEBUG_HUD" == "1" ]] && GAMESCOPE_ARGS+=(--debug-hud)
+if [[ -n "$STEAM_GAMESCOPE_EXTRA_ARGS" ]]; then
+    read -r -a EXTRA_ARR <<< "$STEAM_GAMESCOPE_EXTRA_ARGS"
+    GAMESCOPE_ARGS+=("${EXTRA_ARR[@]}")
+fi
+
+CMD=()
+if [[ "$STEAM_GAMESCOPE_INHIBIT" == "1" ]]; then
+    if command -v systemd-inhibit >/dev/null 2>&1; then
+        CMD+=(systemd-inhibit
+            --what=idle:sleep
+            --who=steam-gamescope-session
+            --why="Steam Big Picture (gamescope)"
+            --mode=block
+            --no-ask-password)
+    elif [[ "$MODE" == "run" ]]; then
+        log "Warning: systemd-inhibit is missing; continuing without idle/sleep inhibition."
+    fi
+fi
+CMD+=("$GAMESCOPE_BIN" "${GAMESCOPE_ARGS[@]}" -- "${STEAM_CMD_ARR[@]}" "${STEAM_ARGS_ARR[@]}")
+
+if [[ "$MODE" == "dry_run" ]]; then
+    printf 'Monitor: %s (%s) — %s @ %s Hz\n' "$CONNECTOR" "$DISPLAY_NAME" "$RES" "$HZ" >&2
+    printf '%q ' "${CMD[@]}"
+    printf '\n'
+    exit 0
+fi
+
+# ---------------------------------------------------------------------------
+# Run
+# ---------------------------------------------------------------------------
+# Find the graphical session before starting (for automatic return).
+PREV_SID=""; PREV_TTY=""; PREV_STATE=""; PREV_TTY_NUM=""
+PREV=$(find_previous_graphical_session 2>/dev/null || true)
+if [[ -n "$PREV" ]]; then
+    IFS='|' read -r PREV_SID PREV_TTY PREV_STATE <<< "$PREV"
+    if [[ "$PREV_TTY" =~ ^tty([0-9]+)$ ]]; then
+        PREV_TTY_NUM=${BASH_REMATCH[1]}
+    fi
+fi
+
+# Lock: one gamescope session at a time.
+LOCK_FILE="${XDG_RUNTIME_DIR:-/tmp}/steam-gamescope-session.lock"
+if command -v flock >/dev/null 2>&1; then
+    exec 9>"$LOCK_FILE" || die "cannot open lock $LOCK_FILE"
+    if ! flock -n 9; then
+        die "another steam-gamescope session is already running (lock: $LOCK_FILE)."
+    fi
+else
+    log "Warning: flock is missing; cannot prevent a second simultaneous session."
+fi
+
+# Automatic log (default ~/.local/state/steam-gamescope/last-session.log).
+LOG_FILE=""
+case "${STEAM_GAMESCOPE_LOG:-}" in
+    ""|none|off|NONE|OFF) LOG_FILE="" ;;
+    *) LOG_FILE=$STEAM_GAMESCOPE_LOG ;;
+esac
+
+if [[ -n "$LOG_FILE" ]]; then
+    if mkdir -p "$(dirname -- "$LOG_FILE")" 2>/dev/null && : > "$LOG_FILE" 2>/dev/null; then
+        {
+            printf '=== steam-gamescope-session — %s ===\n' "$(date '+%Y-%m-%d %H:%M:%S')"
+            printf 'Monitor: %s (%s) — %s @ %s Hz\n' "$CONNECTOR" "$DISPLAY_NAME" "$RES" "$HZ"
+            printf 'Session: %s (TTY %s)\n' "${XDG_SESSION_ID:-?}" "$(loginctl show-session "${XDG_SESSION_ID:-}" -p TTY --value 2>/dev/null || echo '?')"
+            printf 'Command: '
+            printf '%q ' "${CMD[@]}"
+            printf '\n\n'
+        } >> "$LOG_FILE" 2>/dev/null || true
+        log "Session log: $LOG_FILE"
+    else
+        log "Warning: cannot write log to $LOG_FILE; continuing without a log."
+        LOG_FILE=""
+    fi
+fi
+
+CHILD_PID=""
+
+kill_descendants() {
+    local parent=$1 sig=$2 child
+    command -v pgrep >/dev/null 2>&1 || return 0
+    while read -r child; do
+        [[ -n "$child" ]] || continue
+        kill_descendants "$child" "$sig"
+        kill "-$sig" "$child" 2>/dev/null || true
+    done < <(pgrep -P "$parent" 2>/dev/null || true)
+}
+
+on_signal() {
+    local sig=$1
+    trap - INT TERM
+    log "Signal $sig — stopping session..."
+    if [[ -n "$CHILD_PID" ]] && kill -0 "$CHILD_PID" 2>/dev/null; then
+        kill_descendants "$CHILD_PID" TERM
+        kill -TERM "$CHILD_PID" 2>/dev/null || true
+        for _ in 1 2 3 4 5 6 7 8 9 10; do
+            kill -0 "$CHILD_PID" 2>/dev/null || break
+            sleep 0.2
+        done
+        if kill -0 "$CHILD_PID" 2>/dev/null; then
+            kill_descendants "$CHILD_PID" KILL
+            kill -KILL "$CHILD_PID" 2>/dev/null || true
+        fi
+    fi
+}
+trap 'on_signal INT' INT
+trap 'on_signal TERM' TERM
+
+log "Monitor: $CONNECTOR ($DISPLAY_NAME) — ${RES} @ ${HZ} Hz"
+log "Starting: ${CMD[*]}"
+
+if [[ -n "$LOG_FILE" ]]; then
+    "${CMD[@]}" > >(tee -a "$LOG_FILE") 2> >(tee -a "$LOG_FILE" >&2) &
+    CHILD_PID=$!
+    wait "$CHILD_PID"
+    RC=$?
+    CHILD_PID=""
+    wait 2>/dev/null || true   # let the tee processes finish writing the log
+else
+    "${CMD[@]}" &
+    CHILD_PID=$!
+    wait "$CHILD_PID"
+    RC=$?
+    CHILD_PID=""
+fi
+
+if (( RC != 0 && RC != 130 && RC != 143 )); then
+    log "gamescope exited with code $RC."
+    log "If the message was 'drmSetMaster failed' / 'TakeControl ... busy': you are not on the active TTY session."
+    log "Check: loginctl show-seat seat0 -p ActiveSession  and  loginctl show-session \"\$XDG_SESSION_ID\" -p Active -p TTY"
+    [[ -n "$LOG_FILE" ]] && log "Full details: $LOG_FILE"
+    log "Return to Plasma with Ctrl+Alt+F2 (or the graphical session's TTY)."
+fi
+
+# Best-effort return to the graphical session, only on a normal exit.
+if [[ "$STEAM_GAMESCOPE_RETURN_TO_PREVIOUS" == "1" && -n "$PREV_SID" ]] \
+    && (( RC == 0 || RC == 130 || RC == 143 )); then
+    log "Returning to graphical session $PREV_SID${PREV_TTY:+ ($PREV_TTY)}..."
+    if command -v loginctl >/dev/null 2>&1 && \
+        timeout 3 loginctl activate "$PREV_SID" >/dev/null 2>&1; then
+        exit "$RC"
+    fi
+    if [[ -n "$PREV_TTY_NUM" ]] && command -v chvt >/dev/null 2>&1; then
+        timeout 1 chvt "$PREV_TTY_NUM" >/dev/null 2>&1 || true
+    fi
+    log "Could not return automatically. Press Ctrl+Alt+F${PREV_TTY_NUM:-2} for the graphical session."
+elif [[ -n "$PREV_SID" ]]; then
+    log "Not returning automatically to the graphical session (exit code $RC or disabled). Press Ctrl+Alt+F${PREV_TTY_NUM:-2} for Plasma."
+fi
+
+exit "$RC"

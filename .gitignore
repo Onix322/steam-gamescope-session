@@ -1,0 +1,8 @@
+# Session logs, if someone redirects output into the project directory
+*.log
+
+# Editor / OS noise
+*~
+.DS_Store
+.vscode/
+.idea/
