@@ -1,25 +1,38 @@
 # plm-steam-entry
 
-Steam Big Picture in a **gamescope DRM** session started from a **TTY**, which
-**automatically takes over the right monitor** and runs it fullscreen, without
-KDE on top.
+A small launcher that starts **Steam Big Picture in gamescope DRM mode** from a
+**TTY**, automatically taking over a monitor, fullscreen, with no desktop
+compositor on top. It is meant for Linux setups with DRM/KMS, logind, and
+Flatpak Steam.
 
-What it does:
+## What it does
 
-- forces `gamescope --backend drm` — so it cannot start "nested" in a window
-  and takes over the monitor directly through DRM/KMS;
+- forces `gamescope --backend drm`, so it cannot start "nested" in a window and
+  takes over the monitor directly through DRM/KMS;
 - auto-detects monitors from `/sys/class/drm` + EDID and picks the connected
-  one with the **highest refresh rate** (here `DP-1`, MSI MPG341CX OLED,
-  3440x1440 @ 240 Hz, not `DP-2` which is 165 Hz);
-- reads resolution and refresh rate from the preferred mode + EDID; there is
-  also a raw EDID fallback if `edid-decode` is missing;
-- checks that you are on an active TTY session and explains clearly if not;
-- saves the last session's log and has full diagnostics (`--check`);
+  one with the **highest refresh rate**; if you have several monitors, use
+  `--print-display` to see which one it picked, or force one in the config;
+- reads resolution and refresh rate from the monitor's preferred mode + EDID,
+  with a raw EDID fallback when `edid-decode` is not installed;
+- checks that it is running on an active TTY session and explains clearly if
+  it is not;
+- saves the last session's log and provides diagnostics (`--check`);
 - blocks a second simultaneous session (`flock`) and stops leftover processes
   on `Ctrl+C`/`SIGTERM`;
 - inhibits idle/sleep for the duration of the session (`systemd-inhibit`);
-- returns automatically to the graphical session on a normal Steam exit
-  (`loginctl activate`, `chvt` fallback), when possible.
+- returns automatically to the previous graphical session on a normal Steam
+  exit (`loginctl activate`, with a `chvt` fallback) when possible.
+
+## Requirements
+
+- Linux with DRM/KMS and logind (`systemd-logind`)
+- `gamescope`
+- Flatpak with Steam installed as `com.valvesoftware.Steam`
+- `flock` (util-linux) and `systemd-inhibit`
+- optional: `edid-decode` (monitor name and more accurate EDID parsing),
+  `mangohud`/`mangoapp` (FPS overlay), PipeWire/WirePlumber (audio)
+
+`./install.sh` checks these automatically after installing.
 
 ## Files
 
@@ -33,15 +46,15 @@ What it does:
 
 ## Usage (TTY)
 
-1. From Plasma: `Ctrl+Alt+F3` (any free TTY, F3–F6).
-2. Log in as `alex`.
-3. Run:
+1. Switch to a free TTY from your desktop with `Ctrl+Alt+F3` (F3–F6).
+2. Log in with your normal user account.
+3. Run the script from the project directory:
 
    ```bash
-   ~/Documents/Projects/plm-steam-entry/steam-gamescope-session
+   ./steam-gamescope-session
    ```
 
-   or, after installing:
+   or install it first:
 
    ```bash
    ./install.sh          # asks for sudo password, copies the script to /usr/local/bin
@@ -49,17 +62,20 @@ What it does:
    ```
 
 4. Steam Big Picture takes over the selected monitor. Exit Steam to return to
-   the shell. On a normal exit, the script tries to return to Plasma
-   automatically (`loginctl activate`); if it lacks permissions, you stay on
-   the TTY and use `Ctrl+Alt+F2`.
+   the shell. On a normal exit, the script tries to return to your graphical
+   session automatically (`loginctl activate`); if it lacks permissions, you
+   stay on the TTY and switch back with `Ctrl+Alt+F2` (or whichever function
+   key your desktop runs on).
 5. If gamescope fails (non-zero exit code), the script does **not** return
    automatically, so you can read the error on screen and in the log.
 
-> **Important:** do not start the script from a terminal inside Plasma
-> (Konsole) — there `WAYLAND_DISPLAY`/`DISPLAY` are set and gamescope cannot
-> get DRM master; the script refuses and tells you so. Switch to a TTY. When
-> you log in on that TTY, the session becomes the active one on `seat0`, KWin
-> releases DRM master, and gamescope takes over the monitor.
+> **Important:** do not start the script from a terminal inside your desktop
+> session (Konsole, GNOME Terminal, etc.) — there `WAYLAND_DISPLAY`/`DISPLAY`
+> are set and the desktop compositor already holds DRM master, so gamescope
+> cannot take over the monitor; the script refuses and tells you so. Switch to
+> a TTY. When you log in on that TTY, the session becomes the active one on
+> `seat0`, the desktop compositor releases DRM master, and gamescope takes
+> over the monitor.
 
 ## Diagnostics and verification
 
@@ -71,7 +87,8 @@ Shows: the config read, all DRM connectors (including disconnected ones), the
 selected monitor, the session/TTY, whether you are in a graphical session, the
 graphical session for automatic return, gamescope version, `edid-decode`,
 Flatpak Steam, `flock`, `systemd-inhibit`, `mangoapp`, `pipewire`/`wireplumber`.
-Exit code is `0` if the session can start, `1` if something essential is missing.
+Exit code is `0` if the session can start, `1` if something essential is
+missing.
 
 Other useful commands:
 
@@ -80,11 +97,11 @@ Other useful commands:
 ./steam-gamescope-session --dry-run         # final command, starts nothing
 ```
 
-On this machine, `--dry-run` prints:
+Example `--dry-run` output (monitor and mode depend on your hardware):
 
 ```
-Monitor: DP-1 (MPG341CX OLED) — 3440x1440 @ 240 Hz
-systemd-inhibit --what=idle:sleep --who=steam-gamescope-session --why="Steam Big Picture (gamescope)" --mode=block --no-ask-password gamescope --backend drm -O DP-1 -W 3440 -H 1440 -r 240 -e --adaptive-sync -- flatpak run com.valvesoftware.Steam -gamepadui -steamos3
+Monitor: DP-1 (Generic Monitor) — 2560x1440 @ 144 Hz
+systemd-inhibit --what=idle:sleep --who=steam-gamescope-session --why="Steam Big Picture (gamescope)" --mode=block --no-ask-password gamescope --backend drm -O DP-1 -W 2560 -H 1440 -r 144 -e --adaptive-sync -- flatpak run com.valvesoftware.Steam -gamepadui -steamos3
 ```
 
 ## Automatic log
@@ -104,11 +121,11 @@ grep -iE 'error|warn|fail' ~/.local/state/steam-gamescope/last-session.log
 
 ## FPS, MangoHud, debug
 
-`-r 240` only sets the monitor mode, it does **not** cap FPS. Without
+`-r <refresh>` only sets the monitor mode; it does **not** cap FPS. Without
 `--framerate-limit` (disabled by default), the limit comes only from the
 game's VSync or Steam's framerate limiter.
 
-- **MangoHud** (`mangoapp` is already installed): set
+- **MangoHud**: if `mangoapp` is installed, set
   `STEAM_GAMESCOPE_MANGOAPP=1` in the config or run:
   ```bash
   STEAM_GAMESCOPE_MANGOAPP=1 steam-gamescope-session
@@ -119,17 +136,17 @@ game's VSync or Steam's framerate limiter.
 ## Configuration
 
 `./install.sh` creates `~/.config/steam-gamescope-session.conf` from the
-example. You can change:
+example. Everything can be changed there or passed through the environment:
 
 ```bash
-# force the second monitor
-STEAM_GAMESCOPE_OUTPUT=DP-2
+# pick a specific monitor (see --print-display for connector names)
+STEAM_GAMESCOPE_OUTPUT=DP-1
 
 # force resolution / refresh rate
-STEAM_GAMESCOPE_MODE=3440x1440
-STEAM_GAMESCOPE_REFRESH=165
+STEAM_GAMESCOPE_MODE=2560x1440
+STEAM_GAMESCOPE_REFRESH=144
 
-# no FreeSync / with HDR
+# no adaptive sync / with HDR
 STEAM_GAMESCOPE_ADAPTIVE_SYNC=0
 STEAM_GAMESCOPE_HDR=1
 
@@ -163,12 +180,12 @@ session:
 ./install.sh --wayland-session
 ```
 
-On the next login, **"Steam Big Picture (gamescope)"** appears in
-plasmalogin/SDDM. When selected there, the session still runs on DRM, on the
-active TTY, so it takes over the monitor the same way — and when you close
-Steam you return to the login screen.
+On the next login, **"Steam Big Picture (gamescope)"** appears in your display
+manager (SDDM, plasmalogin, GDM, etc.). When selected there, the session still
+runs on DRM, on the active TTY, so it takes over the monitor the same way — and
+when you close Steam you return to the login screen.
 
-Uninstall:
+## Uninstall
 
 ```bash
 ./uninstall.sh              # removes the installed files, keeps config and log
@@ -181,9 +198,9 @@ Uninstall:
 ## Troubleshooting
 
 - **`Could not take control of session: Device or resource busy`** — the
-  command was run inside the graphical session (Konsole/Plasma), where KWin
-  already controls the seat. Run the script from an active TTY (Ctrl+Alt+F3,
-  log in).
+  command was run inside the graphical session, where the desktop compositor
+  already controls the seat. Run the script from an active TTY
+  (`Ctrl+Alt+F3`, log in).
 - **`drmSetMaster failed` / `Permission denied`** — you are not on the active
   TTY session. Check:
 
@@ -194,15 +211,18 @@ Uninstall:
 
   `ActiveSession` must be `$XDG_SESSION_ID`, and `Active=yes`.
 - **Wrong monitor selected** — see `--print-display`; force it in the config
-  with `STEAM_GAMESCOPE_OUTPUT=DP-1` or `DP-2`.
+  with `STEAM_GAMESCOPE_OUTPUT=<connector>` (for example `DP-1`, `DP-2`,
+  `HDMI-A-1`).
 - **`--check` reports something missing** — follow the `[err]`/`[warn]`
-  messages; install the missing dependencies (`gamescope`, `edid-decode`,
-  `mangohud`, etc.).
-- **Does not return to Plasma automatically** — `loginctl activate` may need
-  polkit permissions that are not available on a TTY; use `Ctrl+Alt+F2`. You
-  can disable the attempt with `STEAM_GAMESCOPE_RETURN_TO_PREVIOUS=0`.
+  messages; install the missing packages (`gamescope`, `edid-decode`,
+  `mangohud`, etc.) with your distribution's package manager.
+- **Does not return to the desktop automatically** — `loginctl activate` may
+  need polkit permissions that are not available on a TTY; switch back with
+  `Ctrl+Alt+F2` (or your desktop's TTY). You can disable the attempt with
+  `STEAM_GAMESCOPE_RETURN_TO_PREVIOUS=0`.
 - **Audio / PipeWire** — start from your usual account after a normal login
   (not via `su`/`sudo`), so you have the `systemd --user` session and
   `XDG_RUNTIME_DIR`.
 - **Another session is already running** — the lock in `$XDG_RUNTIME_DIR`
-  blocks a second instance; check whether a `gamescope` process was left running.
+  blocks a second instance; check whether a `gamescope` process was left
+  running.
