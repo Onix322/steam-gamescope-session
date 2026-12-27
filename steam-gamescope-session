@@ -55,9 +55,28 @@ STEAM_GAMESCOPE_DEBUG_HUD=${STEAM_GAMESCOPE_DEBUG_HUD:-0}
 STEAM_GAMESCOPE_INHIBIT=${STEAM_GAMESCOPE_INHIBIT:-1}
 STEAM_GAMESCOPE_RETURN_TO_PREVIOUS=${STEAM_GAMESCOPE_RETURN_TO_PREVIOUS:-1}
 STEAM_GAMESCOPE_LOG=${STEAM_GAMESCOPE_LOG:-"${XDG_STATE_HOME:-$HOME/.local/state}/steam-gamescope/last-session.log"}
-STEAM_CMD=${STEAM_CMD:-"flatpak run com.valvesoftware.Steam"}
-STEAM_ARGS=${STEAM_ARGS:-"-gamepadui -steamos3"}
 GAMESCOPE_BIN=${GAMESCOPE_BIN:-gamescope}
+
+# Steam launcher: default to auto-detection (Flatpak com.valvesoftware.Steam
+# or native steam). install.sh writes an explicit choice into the user config.
+if [[ -z "${STEAM_CMD:-}" || "${STEAM_CMD}" == "auto" ]]; then
+    if command -v flatpak >/dev/null 2>&1 && flatpak info com.valvesoftware.Steam >/dev/null 2>&1; then
+        STEAM_CMD="flatpak run com.valvesoftware.Steam"
+    elif command -v steam >/dev/null 2>&1; then
+        STEAM_CMD="steam"
+    elif [[ -x "${HOME:-}/.steam/steam/steam.sh" ]]; then
+        STEAM_CMD="$HOME/.steam/steam/steam.sh"
+    else
+        # Nothing detected: keep the Flatpak default so --check reports it.
+        STEAM_CMD="flatpak run com.valvesoftware.Steam"
+    fi
+fi
+if [[ -z "${STEAM_ARGS:-}" ]]; then
+    case "$STEAM_CMD" in
+        "flatpak run com.valvesoftware.Steam"*) STEAM_ARGS="-gamepadui -steamos3" ;;
+        *) STEAM_ARGS="-gamepadui" ;;
+    esac
+fi
 
 MODE=run
 case "${1:-}" in

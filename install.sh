@@ -11,31 +11,136 @@ CONFIG_USER="${XDG_CONFIG_HOME:-$HOME/.config}/steam-gamescope-session.conf"
 
 WITH_SESSION=0
 UNINSTALL=0
+STEAM_CHOICE=auto
 
-for arg in "$@"; do
-    case "$arg" in
-        --wayland-session|--login-entry) WITH_SESSION=1 ;;
-        --uninstall) UNINSTALL=1 ;;
-        -h|--help)
-            cat <<'EOF'
-Usage: ./install.sh [--wayland-session] [--uninstall]
+usage() {
+    cat <<'EOF'
+Usage: ./install.sh [options]
 
   (no options)       install /usr/local/bin/steam-gamescope-session
+  --steam=MODE       Steam to use: auto (default), flatpak, or native.
+                     auto detects installed Steam and asks you to choose if
+                     both Flatpak and native Steam are found. With an existing
+                     user config, an explicit flatpak/native also updates
+                     STEAM_CMD and STEAM_ARGS in it.
   --wayland-session  also install the login screen entry
                      (/usr/share/wayland-sessions/steam-gamescope.desktop)
   --uninstall        remove installed files (keeps the user config)
+  -h, --help         show this help
 EOF
-            exit 0
+}
+
+while (( $# )); do
+    case "$1" in
+        --wayland-session|--login-entry) WITH_SESSION=1 ;;
+        --uninstall) UNINSTALL=1 ;;
+        --steam=*) STEAM_CHOICE=${1#--steam=} ;;
+        --steam)
+            [[ $# -ge 2 ]] || { echo "Missing value for --steam (expected auto, flatpak, or native)" >&2; exit 2; }
+            STEAM_CHOICE=$2
+            shift
             ;;
-        *) echo "Unknown argument: $arg" >&2; exit 2 ;;
+        -h|--help) usage; exit 0 ;;
+        *) echo "Unknown argument: $1" >&2; exit 2 ;;
     esac
+    shift
 done
+
+case "$STEAM_CHOICE" in
+    auto|flatpak|native) ;;
+    *) echo "Invalid --steam value: $STEAM_CHOICE (expected auto, flatpak, or native)" >&2; exit 2 ;;
+esac
 
 if (( UNINSTALL )); then
     sudo rm -f "$BIN_DST" "$SESSION_DST"
     echo "Uninstalled: $BIN_DST, $SESSION_DST"
     exit 0
 fi
+
+# --- Steam detection / selection --------------------------------------------
+
+flatpak_steam_installed() {
+    command -v flatpak >/dev/null 2>&1 && flatpak info com.valvesoftware.Steam >/dev/null 2>&1
+}
+
+# Prints the native Steam command (path to binary or steam.sh), or nothing.
+native_steam_cmd() {
+    if command -v steam >/dev/null 2>&1; then
+        command -v steam
+    elif [[ -x "${HOME:-}/.steam/steam/steam.sh" ]]; then
+        printf '%s\n' "$HOME/.steam/steam/steam.sh"
+    fi
+}
+
+set_config_value() {
+    local file=$1 key=$2 value=$3 tmp
+    tmp=$(mktemp)
+    awk -v key="$key" -v value="$value" '
+        BEGIN { done = 0 }
+        index($0, key "=") == 1 {
+            if (!done) { print key "=\"" value "\""; done = 1 }
+            next
+        }
+        { print }
+        END { if (!done) print key "=\"" value "\"" }
+    ' "$file" > "$tmp"
+    cat "$tmp" > "$file"
+    rm -f "$tmp"
+}
+
+HAS_FLATPAK=0
+HAS_NATIVE=0
+NATIVE_CMD=""
+if flatpak_steam_installed; then HAS_FLATPAK=1; fi
+NATIVE_CMD=$(native_steam_cmd || true)
+if [[ -n "$NATIVE_CMD" ]]; then HAS_NATIVE=1; fi
+
+if [[ "$STEAM_CHOICE" != auto ]]; then
+    STEAM_MODE=$STEAM_CHOICE
+else
+    if (( HAS_FLATPAK && HAS_NATIVE )); then
+        if [[ -t 0 ]]; then
+            echo "Detected Steam installations:"
+            echo "  1) flatpak  (Flatpak com.valvesoftware.Steam)"
+            echo "  2) native   ($NATIVE_CMD)"
+            while true; do
+                read -r -p "Steam to use [1-2] (default: 1): " answer || answer=""
+                case "${answer:-1}" in
+                    1) STEAM_MODE=flatpak; break ;;
+                    2) STEAM_MODE=native; break ;;
+                    *) echo "Please enter 1 or 2." ;;
+                esac
+            done
+        else
+            STEAM_MODE=flatpak
+            echo "Both Flatpak and native Steam detected; non-interactive install defaults to flatpak."
+            echo "Use --steam=native or --steam=flatpak to choose explicitly."
+        fi
+    elif (( HAS_FLATPAK )); then
+        STEAM_MODE=flatpak
+        echo "Detected Flatpak Steam (com.valvesoftware.Steam)."
+    elif (( HAS_NATIVE )); then
+        STEAM_MODE=native
+        echo "Detected native Steam ($NATIVE_CMD)."
+    else
+        STEAM_MODE=flatpak
+        echo "Warning: no Steam installation detected (neither Flatpak com.valvesoftware.Steam nor native steam)."
+        echo "         Defaulting to flatpak; install Steam or rerun with --steam=flatpak|native."
+    fi
+fi
+
+case "$STEAM_MODE" in
+    flatpak)
+        STEAM_CMD_VALUE="flatpak run com.valvesoftware.Steam"
+        STEAM_ARGS_VALUE="-gamepadui -steamos3"
+        ;;
+    native)
+        STEAM_CMD_VALUE=${NATIVE_CMD:-steam}
+        STEAM_ARGS_VALUE="-gamepadui"
+        ;;
+esac
+
+# --- Installation -----------------------------------------------------------
 
 [[ -f "$BIN_SRC" ]] || { echo "Missing $BIN_SRC" >&2; exit 1; }
 
@@ -47,17 +152,31 @@ if (( WITH_SESSION )); then
     echo "Installed: $SESSION_DST (login screen entry 'Steam Big Picture (gamescope)')"
 fi
 
-if [[ ! -e "$CONFIG_USER" && -f "$CONFIG_EXAMPLE" ]]; then
-    install -Dm644 "$CONFIG_EXAMPLE" "$CONFIG_USER"
-    echo "Created config: $CONFIG_USER"
+if [[ ! -e "$CONFIG_USER" ]]; then
+    if [[ -f "$CONFIG_EXAMPLE" ]]; then
+        install -Dm644 "$CONFIG_EXAMPLE" "$CONFIG_USER"
+        set_config_value "$CONFIG_USER" STEAM_CMD "$STEAM_CMD_VALUE"
+        set_config_value "$CONFIG_USER" STEAM_ARGS "$STEAM_ARGS_VALUE"
+        echo "Created config: $CONFIG_USER (Steam: $STEAM_MODE — $STEAM_CMD_VALUE)"
+    else
+        echo "Warning: $CONFIG_EXAMPLE is missing; user config was not created."
+    fi
+elif [[ "$STEAM_CHOICE" != auto ]]; then
+    set_config_value "$CONFIG_USER" STEAM_CMD "$STEAM_CMD_VALUE"
+    set_config_value "$CONFIG_USER" STEAM_ARGS "$STEAM_ARGS_VALUE"
+    echo "Updated existing config: $CONFIG_USER (Steam: $STEAM_MODE — $STEAM_CMD_VALUE)"
+elif ! grep -q '^STEAM_CMD=' "$CONFIG_USER"; then
+    set_config_value "$CONFIG_USER" STEAM_CMD "$STEAM_CMD_VALUE"
+    set_config_value "$CONFIG_USER" STEAM_ARGS "$STEAM_ARGS_VALUE"
+    echo "Added Steam settings to existing config: $CONFIG_USER (Steam: $STEAM_MODE)"
 else
-    echo "Keeping existing config: $CONFIG_USER"
+    echo "Keeping existing config: $CONFIG_USER (Steam settings unchanged; use --steam=flatpak|native to update them)"
 fi
 
 echo
 echo "Dependency check:"
 MISSING_REQUIRED=0
-for dep in gamescope flatpak flock systemd-inhibit; do
+for dep in gamescope flock systemd-inhibit; do
     if command -v "$dep" >/dev/null 2>&1; then
         echo "  [ok]   $dep"
     else
@@ -70,15 +189,26 @@ if command -v edid-decode >/dev/null 2>&1; then
     echo "  [ok]   edid-decode"
 else
     echo "  [warn] edid-decode is missing — refresh rate will come from the raw EDID fallback"
-    echo "         install: sudo pacman -S edid-decode"
+    echo "         install: install your distribution's edid-decode package"
 fi
 
-if command -v flatpak >/dev/null 2>&1; then
-    if flatpak info com.valvesoftware.Steam >/dev/null 2>&1; then
+if [[ "$STEAM_MODE" == flatpak ]]; then
+    if ! command -v flatpak >/dev/null 2>&1; then
+        echo "  [warn] flatpak is missing (needed for Flatpak Steam)"
+        MISSING_REQUIRED=1
+    elif flatpak info com.valvesoftware.Steam >/dev/null 2>&1; then
         echo "  [ok]   Flatpak com.valvesoftware.Steam"
     else
         echo "  [warn] Flatpak com.valvesoftware.Steam is not installed"
         echo "         install: flatpak install flathub com.valvesoftware.Steam"
+        MISSING_REQUIRED=1
+    fi
+else
+    if [[ -n "$NATIVE_CMD" ]]; then
+        echo "  [ok]   native Steam ($NATIVE_CMD)"
+    else
+        echo "  [warn] native Steam is not installed ('steam' not found in PATH)"
+        echo "         install Steam with your distribution's package manager, or use --steam=flatpak"
         MISSING_REQUIRED=1
     fi
 fi
@@ -86,7 +216,7 @@ fi
 if command -v mangoapp >/dev/null 2>&1; then
     echo "  [ok]   mangoapp (optional, for the FPS overlay)"
 else
-    echo "  [info] mangoapp is missing (optional; sudo pacman -S mangohud)"
+    echo "  [info] mangoapp is missing (optional; install your distribution's mangohud package)"
 fi
 
 if (( MISSING_REQUIRED )); then

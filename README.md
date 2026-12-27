@@ -27,7 +27,8 @@ Flatpak Steam.
 
 - Linux with DRM/KMS and logind (`systemd-logind`)
 - `gamescope`
-- Flatpak with Steam installed as `com.valvesoftware.Steam`
+- Steam, either as a Flatpak (`com.valvesoftware.Steam`) or installed
+  natively (`steam`)
 - `flock` (util-linux) and `systemd-inhibit`
 - optional: `edid-decode` (monitor name and more accurate EDID parsing),
   `mangohud`/`mangoapp` (FPS overlay), PipeWire/WirePlumber (audio)
@@ -40,7 +41,7 @@ Flatpak Steam.
 | --- | --- |
 | `steam-gamescope-session` | main script (starts the session) |
 | `config.example.conf` | example user configuration |
-| `install.sh` | installs to `/usr/local/bin` + checks dependencies |
+| `install.sh` | installs to `/usr/local/bin`, detects/selects Flatpak or native Steam, checks dependencies |
 | `uninstall.sh` | removes the installed files (optionally purges config and log) |
 | `steam-gamescope-session.desktop` | optional: "Steam Big Picture (gamescope)" in the login screen |
 
@@ -60,6 +61,9 @@ Flatpak Steam.
    ./install.sh          # asks for sudo password, copies the script to /usr/local/bin
    steam-gamescope-session
    ```
+
+   `./install.sh` detects Flatpak and native Steam and asks which one to use
+   if both are installed (see “Steam installation” below).
 
 4. Steam Big Picture takes over the selected monitor. Exit Steam to return to
    the shell. On a normal exit, the script tries to return to your graphical
@@ -132,6 +136,44 @@ game's VSync or Steam's framerate limiter.
   ```
 - **gamescope built-in HUD**: `STEAM_GAMESCOPE_DEBUG_HUD=1`.
 - **Steam overlay**: `Shift+Tab` in game (`-e` integration is active).
+
+## Steam installation (Flatpak or native)
+
+Both Steam variants are supported. At install time, `./install.sh` detects
+which ones are present:
+
+- only Flatpak Steam (`flatpak info com.valvesoftware.Steam`) → selects
+  Flatpak;
+- only native Steam (`steam` in `PATH`, or `~/.steam/steam/steam.sh`) →
+  selects native;
+- both installed → lists them and asks you to choose;
+- none installed → warns and keeps the Flatpak default.
+
+You can skip the prompt or override the detection:
+
+```bash
+./install.sh --steam=flatpak   # force Flatpak Steam
+./install.sh --steam=native    # force native Steam
+./install.sh --steam=auto      # default: auto-detect (asks if both are found)
+```
+
+The choice is written to `~/.config/steam-gamescope-session.conf`:
+
+```bash
+# Flatpak Steam
+STEAM_CMD="flatpak run com.valvesoftware.Steam"
+STEAM_ARGS="-gamepadui -steamos3"
+
+# Native Steam
+STEAM_CMD="steam"
+STEAM_ARGS="-gamepadui"
+```
+
+If the config already exists, `./install.sh --steam=flatpak` or
+`--steam=native` updates only `STEAM_CMD` and `STEAM_ARGS` in it; the other
+settings are kept. You can also edit those two lines by hand. If `STEAM_CMD`
+is omitted or set to `auto`, the script auto-detects at startup (Flatpak
+first, then native).
 
 ## Configuration
 
@@ -213,6 +255,10 @@ when you close Steam you return to the login screen.
 - **Wrong monitor selected** — see `--print-display`; force it in the config
   with `STEAM_GAMESCOPE_OUTPUT=<connector>` (for example `DP-1`, `DP-2`,
   `HDMI-A-1`).
+- **Steam command not found / wrong Steam variant** — run `--check` to see
+  which command is configured. Switch with `./install.sh --steam=flatpak` or
+  `./install.sh --steam=native`, or edit `STEAM_CMD`/`STEAM_ARGS` in
+  `~/.config/steam-gamescope-session.conf`.
 - **`--check` reports something missing** — follow the `[err]`/`[warn]`
   messages; install the missing packages (`gamescope`, `edid-decode`,
   `mangohud`, etc.) with your distribution's package manager.
