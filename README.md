@@ -112,7 +112,7 @@ Example `--dry-run` output (monitor and mode depend on your hardware):
 
 ```
 Monitor: DP-1 (Generic Monitor) — 2560x1440 @ 144 Hz
-systemd-inhibit --what=idle:sleep --who=steam-gamescope-session --why="Steam Big Picture (gamescope)" --mode=block --no-ask-password gamescope --backend drm -O DP-1 -W 2560 -H 1440 -r 144 -e --adaptive-sync -- flatpak run --env=PATH=/app/bin:/app/utils/bin:/usr/bin:/home/USER/.local/bin com.valvesoftware.Steam -gamepadui -steamos3
+systemd-inhibit --what=idle:sleep --who=steam-gamescope-session --why="Steam Big Picture (gamescope)" --mode=block --no-ask-password gamescope --backend drm -O DP-1 -W 2560 -H 1440 -r 144 -e --adaptive-sync -- flatpak run --env=PATH=/app/bin:/app/utils/bin:/usr/bin:/home/USER/.local/bin com.valvesoftware.Steam -gamepadui
 ```
 
 ## Automatic log
@@ -142,7 +142,9 @@ game's VSync or Steam's framerate limiter.
   STEAM_GAMESCOPE_MANGOAPP=1 steam-gamescope-session
   ```
 - **gamescope built-in HUD**: `STEAM_GAMESCOPE_DEBUG_HUD=1`.
-- **Steam overlay**: `Shift+Tab` in game (`-e` integration is active).
+- **Steam overlay**: `Shift+Tab` in game (`-e` integration is active). See
+  [SteamOS mode and the overlay](#steamos-mode-and-the-overlay) if the
+  overlay or the in-game Steam button does not respond.
 
 ## Steam installation (Flatpak or native)
 
@@ -169,7 +171,7 @@ The choice is written to `~/.config/steam-gamescope-session.conf`:
 ```bash
 # Flatpak Steam
 STEAM_CMD="flatpak run com.valvesoftware.Steam"
-STEAM_ARGS="-gamepadui -steamos3"
+STEAM_ARGS="-gamepadui"
 
 # Native Steam
 STEAM_CMD="steam"
@@ -188,6 +190,50 @@ native Steam and, when Flatpak Steam is selected, a copy in
 inside the sandbox). The launcher adds that directory to the Flatpak
 sandbox `PATH` with `--env=PATH=...`, because the Flatpak sandbox cannot see
 host `/usr/local/bin`.
+
+## SteamOS mode and the overlay
+
+The default `STEAM_ARGS` is `-gamepadui` only. `-gamepadui` starts Steam's
+Big Picture interface on a regular desktop Linux system.
+
+Do **not** add `-steamos3` on a non-SteamOS machine. That flag tells Steam it
+is running on SteamOS / Steam Deck Game Mode, so Steam expects services such
+as `SteamOSManager`, `steamos-mandatory-update`, and `steamos-select-branch`
+that do not exist here. The session log then fills with errors like
+`SteamOSManager: daemon not present` and `steamos-select-branch: command not
+found`, and Steam switches to Deck-specific UI and behavior:
+
+- some regular Steam settings are hidden or replaced by Deck-only options;
+- the in-game overlay and the Steam / Xbox guide button can stop working or
+  take broken SteamOS code paths;
+- session actions such as Switch to Desktop fall back to legacy paths.
+
+If you previously installed with an older version, check your config and
+remove `-steamos3` from `STEAM_ARGS`:
+
+```bash
+steam-gamescope-config          # option for the Steam launcher
+# or edit ~/.config/steam-gamescope-session.conf:
+STEAM_ARGS="-gamepadui"
+```
+
+Keep in mind that Big Picture itself does not show every desktop Steam
+setting; options that only exist in the desktop client are still available
+by starting Steam normally on Plasma.
+
+### Switching between a game and Big Picture
+
+gamescope's DRM backend is a fullscreen session, not a desktop window
+manager. There is no taskbar, no minimize button, and no Alt+Tab window
+switcher. While a game runs, Big Picture is hidden behind it. To get back to
+Big Picture without quitting the game, use the Steam overlay:
+
+- `Shift+Tab` on a keyboard, or
+- the Steam / Xbox guide button on a controller (Steam Input must be active).
+
+From the overlay you can open the Steam menu or close the game. Alt+Tab and
+minimizing only work when Steam and gamescope run nested on a desktop session
+such as Plasma.
 
 ## Changing settings (terminal configurator)
 

@@ -375,7 +375,7 @@ choose_steam() {
     case "$choice" in
         1)
             cmd="flatpak run com.valvesoftware.Steam"
-            args="-gamepadui -steamos3"
+            args="-gamepadui"
             if ! flatpak_steam_installed; then
                 printf 'Note: Flatpak com.valvesoftware.Steam does not seem to be installed.\n'
             fi

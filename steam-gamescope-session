@@ -74,10 +74,10 @@ if [[ -z "${STEAM_CMD:-}" || "${STEAM_CMD}" == "auto" ]]; then
     fi
 fi
 if [[ -z "${STEAM_ARGS:-}" ]]; then
-    case "$STEAM_CMD" in
-        "flatpak run com.valvesoftware.Steam"*) STEAM_ARGS="-gamepadui -steamos3" ;;
-        *) STEAM_ARGS="-gamepadui" ;;
-    esac
+    # -gamepadui alone starts Big Picture; -steamos3 is intentionally not
+    # added because it expects SteamOS services that do not exist on a
+    # regular distribution (see README, "SteamOS mode and the overlay").
+    STEAM_ARGS="-gamepadui"
 fi
 
 MODE=run

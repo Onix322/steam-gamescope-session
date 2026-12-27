@@ -153,7 +153,7 @@ fi
 case "$STEAM_MODE" in
     flatpak)
         STEAM_CMD_VALUE="flatpak run com.valvesoftware.Steam"
-        STEAM_ARGS_VALUE="-gamepadui -steamos3"
+        STEAM_ARGS_VALUE="-gamepadui"
         ;;
     native)
         STEAM_CMD_VALUE=${NATIVE_CMD:-steam}
