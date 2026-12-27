@@ -13,9 +13,12 @@ SESSION_SRC="$SCRIPT_DIR/steam-gamescope-session.desktop"
 SESSION_DST=/usr/share/wayland-sessions/steam-gamescope.desktop
 CONFIG_EXAMPLE="$SCRIPT_DIR/config.example.conf"
 CONFIG_USER="${XDG_CONFIG_HOME:-$HOME/.config}/steam-gamescope-session.conf"
+LOG_DIR="${XDG_STATE_HOME:-$HOME/.local/state}/steam-gamescope"
 
 WITH_SESSION=0
 UNINSTALL=0
+REINSTALL=0
+PURGE=0
 STEAM_CHOICE=auto
 
 usage() {
@@ -32,6 +35,12 @@ Usage: ./install.sh [options]
                      STEAM_CMD and STEAM_ARGS in it.
   --wayland-session  also install the login screen entry
                      (/usr/share/wayland-sessions/steam-gamescope.desktop)
+  --reinstall        remove previously installed files first, then install
+                     fresh copies. Keeps the user config unless --purge is
+                     also given.
+  --purge            with --reinstall: also remove the user config and the
+                     session log, then create a fresh config from
+                     config.example.conf (the old config is backed up).
   --uninstall        remove installed files (keeps the user config)
   -h, --help         show this help
 EOF
@@ -40,6 +49,8 @@ EOF
 while (( $# )); do
     case "$1" in
         --wayland-session|--login-entry) WITH_SESSION=1 ;;
+        --reinstall) REINSTALL=1 ;;
+        --purge) REINSTALL=1; PURGE=1 ;;
         --uninstall) UNINSTALL=1 ;;
         --steam=*) STEAM_CHOICE=${1#--steam=} ;;
         --steam)
@@ -63,6 +74,26 @@ if (( UNINSTALL )); then
     rm -f "$FLATPAK_SELECT_DST"
     echo "Uninstalled: $BIN_DST, $CONFIG_BIN_DST, $SELECT_DST, $SESSION_DST, $FLATPAK_SELECT_DST"
     exit 0
+fi
+
+if (( REINSTALL )); then
+    echo "Full reinstall: removing previously installed files..."
+    sudo rm -f "$BIN_DST" "$CONFIG_BIN_DST" "$SELECT_DST" "$SESSION_DST"
+    rm -f "$FLATPAK_SELECT_DST"
+    if (( PURGE )); then
+        if [[ -e "$CONFIG_USER" ]]; then
+            CONFIG_BACKUP="${CONFIG_USER}.bak.$(date +%Y%m%d-%H%M%S)"
+            cp -a "$CONFIG_USER" "$CONFIG_BACKUP"
+            rm -f "$CONFIG_USER"
+            echo "Reset config: $CONFIG_USER (backup: $CONFIG_BACKUP)"
+        fi
+        rm -rf "$LOG_DIR"
+        echo "Removed log directory: $LOG_DIR"
+    else
+        if [[ -e "$CONFIG_USER" ]]; then
+            echo "Keeping config: $CONFIG_USER (use --purge to reset it)"
+        fi
+    fi
 fi
 
 # --- Steam detection / selection --------------------------------------------

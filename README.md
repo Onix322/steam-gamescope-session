@@ -166,6 +166,22 @@ You can skip the prompt or override the detection:
 ./install.sh --steam=auto      # default: auto-detect (asks if both are found)
 ```
 
+To replace an existing installation instead of only overwriting the binaries
+(useful after switching branches or Steam variants), use a full reinstall:
+
+```bash
+./install.sh --reinstall --steam=flatpak
+```
+
+This removes the installed binaries, both `steamos-session-select` copies and
+the login-screen entry first, then installs fresh copies. The user config is
+kept. Add `--purge` to also reset the config and log (the old config is backed
+up to `~/.config/steam-gamescope-session.conf.bak.<timestamp>`):
+
+```bash
+./install.sh --reinstall --purge --steam=flatpak --wayland-session
+```
+
 The choice is written to `~/.config/steam-gamescope-session.conf`:
 
 ```bash
@@ -375,6 +391,7 @@ to always return to the login screen.
 
 ```bash
 ./uninstall.sh              # removes installed binaries, helpers and entry; keeps config and log
+./install.sh --reinstall    # removes and reinstalls the files, keeps the config
 ./uninstall.sh --purge      # also removes ~/.config/steam-gamescope-session.conf
                             # and ~/.local/state/steam-gamescope/
 ./uninstall.sh --dry-run    # only shows what would be removed
