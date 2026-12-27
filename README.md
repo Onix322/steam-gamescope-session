@@ -21,7 +21,10 @@ Flatpak Steam.
   on `Ctrl+C`/`SIGTERM`;
 - inhibits idle/sleep for the duration of the session (`systemd-inhibit`);
 - returns automatically to the previous graphical session on a normal Steam
-  exit (`loginctl activate`, with a `chvt` fallback) when possible.
+  exit (`loginctl activate`, with a `chvt` fallback) when possible;
+- installs a `steamos-session-select` helper so Steam's **Switch to Desktop**
+  closes the Steam session and returns to the login screen / session manager
+  (where you can choose Plasma), also for Flatpak Steam.
 
 ## Requirements
 
@@ -41,6 +44,7 @@ Flatpak Steam.
 | --- | --- |
 | `steam-gamescope-session` | main script (starts the session) |
 | `steam-gamescope-config` | interactive terminal configurator (change settings) |
+| `steamos-session-select` | helper for Steam's "Switch to Desktop" (returns to the login screen) |
 | `config.example.conf` | example user configuration |
 | `install.sh` | installs to `/usr/local/bin`, detects/selects Flatpak or native Steam, checks dependencies |
 | `uninstall.sh` | removes the installed files (optionally purges config and log) |
@@ -91,7 +95,8 @@ Flatpak Steam.
 Shows: the config read, all DRM connectors (including disconnected ones), the
 selected monitor, the session/TTY, whether you are in a graphical session, the
 graphical session for automatic return, gamescope version, `edid-decode`,
-Flatpak Steam, `flock`, `systemd-inhibit`, `mangoapp`, `pipewire`/`wireplumber`.
+Flatpak Steam, the `steamos-session-select` helper, `flock`,
+`systemd-inhibit`, `mangoapp`, `pipewire`/`wireplumber`.
 Exit code is `0` if the session can start, `1` if something essential is
 missing.
 
@@ -106,7 +111,7 @@ Example `--dry-run` output (monitor and mode depend on your hardware):
 
 ```
 Monitor: DP-1 (Generic Monitor) — 2560x1440 @ 144 Hz
-systemd-inhibit --what=idle:sleep --who=steam-gamescope-session --why="Steam Big Picture (gamescope)" --mode=block --no-ask-password gamescope --backend drm -O DP-1 -W 2560 -H 1440 -r 144 -e --adaptive-sync -- flatpak run com.valvesoftware.Steam -gamepadui -steamos3
+systemd-inhibit --what=idle:sleep --who=steam-gamescope-session --why="Steam Big Picture (gamescope)" --mode=block --no-ask-password gamescope --backend drm -O DP-1 -W 2560 -H 1440 -r 144 -e --adaptive-sync -- flatpak run --env=PATH=/app/bin:/app/utils/bin:/usr/bin:/home/USER/.local/bin com.valvesoftware.Steam -gamepadui -steamos3
 ```
 
 ## Automatic log
@@ -175,6 +180,13 @@ If the config already exists, `./install.sh --steam=flatpak` or
 settings are kept. You can also edit those two lines by hand. If `STEAM_CMD`
 is omitted or set to `auto`, the script auto-detects at startup (Flatpak
 first, then native).
+
+`./install.sh` also installs `/usr/local/bin/steamos-session-select` for
+native Steam and, when Flatpak Steam is selected, a copy in
+`~/.var/app/com.valvesoftware.Steam/.local/bin/` (the app's `~/.local/bin`
+inside the sandbox). The launcher adds that directory to the Flatpak
+sandbox `PATH` with `--env=PATH=...`, because the Flatpak sandbox cannot see
+host `/usr/local/bin`.
 
 ## Changing settings (terminal configurator)
 
@@ -278,10 +290,16 @@ manager (SDDM, plasmalogin, GDM, etc.). When selected there, the session still
 runs on DRM, on the active TTY, so it takes over the monitor the same way — and
 when you close Steam you return to the login screen.
 
+Steam's **Switch to Desktop** button normally runs `steamos-session-select`,
+which does not exist on distributions other than SteamOS. The installed helper
+handles that call by shutting down Steam cleanly (`steam -shutdown`), which
+ends the gamescope session and brings the display manager/login screen back so
+you can choose Plasma (or another desktop session).
+
 ## Uninstall
 
 ```bash
-./uninstall.sh              # removes installed binaries/entry, keeps config and log
+./uninstall.sh              # removes installed binaries, helpers and entry; keeps config and log
 ./uninstall.sh --purge      # also removes ~/.config/steam-gamescope-session.conf
                             # and ~/.local/state/steam-gamescope/
 ./uninstall.sh --dry-run    # only shows what would be removed
@@ -313,6 +331,12 @@ when you close Steam you return to the login screen.
 - **`--check` reports something missing** — follow the `[err]`/`[warn]`
   messages; install the missing packages (`gamescope`, `edid-decode`,
   `mangohud`, etc.) with your distribution's package manager.
+- **"Switch to Desktop" in Big Picture does nothing** — Steam calls
+  `steamos-session-select`, which must exist in its environment. Re-run
+  `./install.sh --steam=flatpak` (or `--steam=native`) to install/update the
+  helper, check `--check` for the "Switch to Desktop helper" line, then start
+  the session again from the login screen. The helper shuts Steam down, so the
+  display manager returns and you can log into Plasma.
 - **Does not return to the desktop automatically** — `loginctl activate` may
   need polkit permissions that are not available on a TTY; switch back with
   `Ctrl+Alt+F2` (or your desktop's TTY). You can disable the attempt with

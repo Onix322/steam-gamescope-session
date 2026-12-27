@@ -1,0 +1,58 @@
+#!/usr/bin/env bash
+# steamos-session-select
+#
+# Compatibility helper for Steam's "Switch to Desktop" button.
+#
+# Steam invokes:
+#   steam-runtime-launch-client --alongside-steam -- steamos-session-select <session>
+# when leaving Big Picture via "Switch to Desktop". On SteamOS this switches
+# the system session. On a regular distribution this helper cleanly shuts down
+# Steam, so the gamescope session ends and the display manager/login screen
+# (or the previous graphical session) comes back, where a desktop session such
+# as Plasma can be chosen. Any session argument is ignored.
+#
+# install.sh places this helper at:
+#   /usr/local/bin/steamos-session-select                  (native Steam)
+#   ~/.var/app/com.valvesoftware.Steam/.local/bin/...      (Flatpak Steam)
+
+set -u
+
+log() { printf '[steamos-session-select] %s\n' "$*" >&2; }
+
+case "${1:-}" in
+    -h|--help)
+        cat <<'EOF'
+steamos-session-select — compatibility helper for Steam's "Switch to Desktop"
+
+Usage: steamos-session-select [SESSION]
+
+Shuts down Steam cleanly so the Big Picture session ends and returns to the
+login/session manager. The SESSION argument (e.g. "plasma" or "desktop") is
+ignored.
+EOF
+        exit 0
+        ;;
+esac
+
+shutdown_steam() {
+    # Inside the Flatpak sandbox /app/bin/steam is Flatpak Steam's wrapper.
+    if [[ -x /app/bin/steam ]]; then
+        /app/bin/steam -shutdown
+    elif command -v steam >/dev/null 2>&1; then
+        steam -shutdown
+    elif [[ -x "${HOME:-}/.steam/steam/steam.sh" ]]; then
+        "$HOME/.steam/steam/steam.sh" -shutdown
+    elif command -v flatpak >/dev/null 2>&1; then
+        flatpak run com.valvesoftware.Steam -shutdown
+    else
+        return 1
+    fi
+}
+
+if shutdown_steam >/dev/null 2>&1; then
+    log "Steam shutdown requested; the session should now return to the login screen."
+    exit 0
+fi
+
+log "Could not find a Steam command to shut down (tried steam -shutdown)."
+exit 1

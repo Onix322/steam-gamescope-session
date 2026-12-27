@@ -6,6 +6,9 @@ BIN_SRC="$SCRIPT_DIR/steam-gamescope-session"
 BIN_DST=/usr/local/bin/steam-gamescope-session
 CONFIG_BIN_SRC="$SCRIPT_DIR/steam-gamescope-config"
 CONFIG_BIN_DST=/usr/local/bin/steam-gamescope-config
+SELECT_SRC="$SCRIPT_DIR/steamos-session-select"
+SELECT_DST=/usr/local/bin/steamos-session-select
+FLATPAK_SELECT_DST="${HOME:-}/.var/app/com.valvesoftware.Steam/.local/bin/steamos-session-select"
 SESSION_SRC="$SCRIPT_DIR/steam-gamescope-session.desktop"
 SESSION_DST=/usr/share/wayland-sessions/steam-gamescope.desktop
 CONFIG_EXAMPLE="$SCRIPT_DIR/config.example.conf"
@@ -19,8 +22,9 @@ usage() {
     cat <<'EOF'
 Usage: ./install.sh [options]
 
-  (no options)       install /usr/local/bin/steam-gamescope-session and
-                     /usr/local/bin/steam-gamescope-config
+  (no options)       install /usr/local/bin/steam-gamescope-session,
+                     /usr/local/bin/steam-gamescope-config and
+                     /usr/local/bin/steamos-session-select
   --steam=MODE       Steam to use: auto (default), flatpak, or native.
                      auto detects installed Steam and asks you to choose if
                      both Flatpak and native Steam are found. With an existing
@@ -55,8 +59,9 @@ case "$STEAM_CHOICE" in
 esac
 
 if (( UNINSTALL )); then
-    sudo rm -f "$BIN_DST" "$CONFIG_BIN_DST" "$SESSION_DST"
-    echo "Uninstalled: $BIN_DST, $CONFIG_BIN_DST, $SESSION_DST"
+    sudo rm -f "$BIN_DST" "$CONFIG_BIN_DST" "$SELECT_DST" "$SESSION_DST"
+    rm -f "$FLATPAK_SELECT_DST"
+    echo "Uninstalled: $BIN_DST, $CONFIG_BIN_DST, $SELECT_DST, $SESSION_DST, $FLATPAK_SELECT_DST"
     exit 0
 fi
 
@@ -160,11 +165,19 @@ esac
 
 [[ -f "$BIN_SRC" ]] || { echo "Missing $BIN_SRC" >&2; exit 1; }
 [[ -f "$CONFIG_BIN_SRC" ]] || { echo "Missing $CONFIG_BIN_SRC" >&2; exit 1; }
+[[ -f "$SELECT_SRC" ]] || { echo "Missing $SELECT_SRC" >&2; exit 1; }
 
 sudo install -Dm755 "$BIN_SRC" "$BIN_DST"
 echo "Installed: $BIN_DST"
 sudo install -Dm755 "$CONFIG_BIN_SRC" "$CONFIG_BIN_DST"
 echo "Installed: $CONFIG_BIN_DST"
+sudo install -Dm755 "$SELECT_SRC" "$SELECT_DST"
+echo "Installed: $SELECT_DST (Switch to Desktop helper)"
+
+if [[ "$STEAM_MODE" == flatpak ]]; then
+    install -Dm755 "$SELECT_SRC" "$FLATPAK_SELECT_DST"
+    echo "Installed: $FLATPAK_SELECT_DST (Switch to Desktop helper for Flatpak Steam)"
+fi
 
 if (( WITH_SESSION )); then
     sudo install -Dm644 "$SESSION_SRC" "$SESSION_DST"

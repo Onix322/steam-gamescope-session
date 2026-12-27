@@ -414,6 +414,16 @@ do_check() {
             else
                 c_err "Flatpak com.valvesoftware.Steam is not installed"
             fi
+            _select_helper="$HOME/.var/app/com.valvesoftware.Steam/.local/bin/steamos-session-select"
+            if [[ -x "$_select_helper" ]]; then
+                c_ok "Switch to Desktop helper: $_select_helper"
+            else
+                c_warn "Switch to Desktop helper missing for Flatpak Steam (run ./install.sh --steam=flatpak)"
+            fi
+        elif command -v steamos-session-select >/dev/null 2>&1; then
+            c_ok "Switch to Desktop helper: $(command -v steamos-session-select)"
+        else
+            c_warn "Switch to Desktop helper missing (run ./install.sh)"
         fi
     else
         c_err "Steam command not found: '$STEAM_CMD'"
@@ -535,6 +545,32 @@ read -r -a STEAM_CMD_ARR <<< "$STEAM_CMD"
 read -r -a STEAM_ARGS_ARR <<< "$STEAM_ARGS"
 [[ ${#STEAM_CMD_ARR[@]} -gt 0 ]] || die "STEAM_CMD is empty."
 command -v "${STEAM_CMD_ARR[0]}" >/dev/null 2>&1 || die "cannot find Steam command: '${STEAM_CMD_ARR[0]}'."
+
+# Flatpak Steam's sandbox cannot see host /usr/local/bin, so the
+# steamos-session-select helper ("Switch to Desktop") is installed in the
+# app's home (~/.var/app/com.valvesoftware.Steam/.local/bin on the host =
+# ~/.local/bin inside the sandbox). Add that directory to the sandbox PATH.
+if [[ "${STEAM_CMD_ARR[0]}" == "flatpak" ]]; then
+    _flatpak_run_idx=""
+    _flatpak_has_path_env=0
+    for _i in "${!STEAM_CMD_ARR[@]}"; do
+        if [[ "${STEAM_CMD_ARR[$_i]}" == "run" && -z "$_flatpak_run_idx" ]]; then
+            _flatpak_run_idx=$_i
+        fi
+        [[ "${STEAM_CMD_ARR[$_i]}" == --env=PATH=* ]] && _flatpak_has_path_env=1
+    done
+    if [[ -n "$_flatpak_run_idx" ]] && (( ! _flatpak_has_path_env )); then
+        _new_steam_cmd=()
+        for _i in "${!STEAM_CMD_ARR[@]}"; do
+            _new_steam_cmd+=( "${STEAM_CMD_ARR[$_i]}" )
+            if [[ "$_i" == "$_flatpak_run_idx" ]]; then
+                _new_steam_cmd+=( "--env=PATH=/app/bin:/app/utils/bin:/usr/bin:${HOME}/.local/bin" )
+            fi
+        done
+        STEAM_CMD_ARR=( "${_new_steam_cmd[@]}" )
+    fi
+    unset _flatpak_run_idx _flatpak_has_path_env _new_steam_cmd _i
+fi
 
 if [[ "${STEAM_CMD_ARR[0]}" == "flatpak" ]] && [[ "$MODE" == "run" ]]; then
     flatpak info com.valvesoftware.Steam >/dev/null 2>&1 || \

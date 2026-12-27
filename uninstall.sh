@@ -3,6 +3,8 @@ set -euo pipefail
 
 BIN_DST=/usr/local/bin/steam-gamescope-session
 CONFIG_BIN_DST=/usr/local/bin/steam-gamescope-config
+SELECT_DST=/usr/local/bin/steamos-session-select
+FLATPAK_SELECT_DST="${HOME:-}/.var/app/com.valvesoftware.Steam/.local/bin/steamos-session-select"
 SESSION_DST=/usr/share/wayland-sessions/steam-gamescope.desktop
 CONFIG_USER="${XDG_CONFIG_HOME:-$HOME/.config}/steam-gamescope-session.conf"
 LOG_DIR="${XDG_STATE_HOME:-$HOME/.local/state}/steam-gamescope"
@@ -20,8 +22,10 @@ Usage: ./uninstall.sh [--purge] [--dry-run]
 
   (no options)  remove the installed files
                 (/usr/local/bin/steam-gamescope-session,
-                /usr/local/bin/steam-gamescope-config and the optional
-                /usr/share/wayland-sessions/steam-gamescope.desktop)
+                /usr/local/bin/steam-gamescope-config,
+                /usr/local/bin/steamos-session-select, the Flatpak helper
+                in ~/.var/app/com.valvesoftware.Steam/.local/bin and the
+                optional /usr/share/wayland-sessions/steam-gamescope.desktop)
                 and keep the user config and log
   --purge       also remove the user config and the session log directory
   -n, --dry-run show what would be removed, without removing anything
@@ -58,7 +62,9 @@ remove_user_path() {
 
 remove_system_file "$BIN_DST"
 remove_system_file "$CONFIG_BIN_DST"
+remove_system_file "$SELECT_DST"
 remove_system_file "$SESSION_DST"
+remove_user_path "$FLATPAK_SELECT_DST"
 
 if (( PURGE )); then
     remove_user_path "$CONFIG_USER"
